@@ -9,23 +9,37 @@
 const { app, BrowserWindow, shell, Menu, dialog, Notification, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const {
+  isAllowedExternalUrl,
+  isTrustedAppUrl,
+  assertTrustedIpcSender,
+  assertExpectedParentReal,
+  parseWriteData,
+  sanitizeGetPathName,
+  sanitizeSaveDialogOptions,
+  sanitizeOpenDialogOptions,
+  sanitizeNotifyPayload,
+  createSaveApprovalRegistry,
+  attachNavigationApprovalClear,
+  showAboutMessageBox,
+  registerSingleInstanceLifecycle,
+} = require('./security.cjs');
 
 const isDev = !app.isPackaged && process.env.YUMERISE_DESKTOP_DEV === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5180';
+const PROD_INDEX_PATH = path.join(app.getAppPath(), 'dist', 'index.html');
+const saveApprovals = createSaveApprovalRegistry();
 
 /** @type {import('electron').BrowserWindow | null} */
 let mainWindow = null;
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
-  });
+function securityContext() {
+  return {
+    mainWindow,
+    isDev,
+    devUrl: DEV_URL,
+    prodIndexPath: PROD_INDEX_PATH,
+  };
 }
 
 function getIconPath() {
@@ -67,28 +81,32 @@ function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http:') || url.startsWith('https:') || url.startsWith('mailto:')) {
+    if (isAllowedExternalUrl(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const appOrigin = isDev ? DEV_URL : 'file://';
-    if (!url.startsWith(appOrigin) && !url.startsWith('file://')) {
+    if (!isTrustedAppUrl(url, securityContext())) {
       event.preventDefault();
-      shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) {
+        shell.openExternal(url);
+      }
     }
   });
+
+  attachNavigationApprovalClear(mainWindow.webContents, saveApprovals);
 
   if (isDev) {
     mainWindow.loadURL(DEV_URL);
   } else {
-    const indexHtml = path.join(app.getAppPath(), 'dist', 'index.html');
-    mainWindow.loadFile(indexHtml);
+    mainWindow.loadFile(PROD_INDEX_PATH);
   }
 
+  const senderId = mainWindow.webContents.id;
   mainWindow.on('closed', () => {
+    saveApprovals.clearSender(senderId);
     mainWindow = null;
   });
 }
@@ -135,6 +153,7 @@ function buildMenu() {
       submenu: [
         { role: 'reload' },
         { role: 'forceReload' },
+        ...(isDev ? [{ type: 'separator' }, { role: 'toggleDevTools' }] : []),
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
@@ -147,9 +166,8 @@ function buildMenu() {
       label: 'Window',
       submenu: [
         { role: 'minimize' },
-        { role: 'zoom' },
         ...(isMac
-          ? [{ type: 'separator' }, { role: 'front' }]
+          ? [{ role: 'zoom' }, { type: 'separator' }, { role: 'front' }]
           : [{ role: 'close' }]),
       ],
     },
@@ -157,8 +175,11 @@ function buildMenu() {
       label: 'Help',
       submenu: [
         {
-          label: 'YumeRise on the web',
-          click: () => shell.openExternal('https://yumerise.app'),
+          label: 'About YumeRise Next',
+          click: () => {
+            const win = BrowserWindow.getFocusedWindow() || mainWindow;
+            showAboutMessageBox(dialog, win, app.getVersion());
+          },
         },
       ],
     },
@@ -167,62 +188,83 @@ function buildMenu() {
   Menu.setApplicationMenu(menu);
 }
 
-ipcMain.handle('desktop:get-path', (_event, name) => {
+ipcMain.handle('desktop:get-path', (event, name) => {
+  assertTrustedIpcSender(event, securityContext());
+  const allowedName = sanitizeGetPathName(name);
+  return app.getPath(allowedName);
+});
+
+ipcMain.handle('desktop:show-save-dialog', async (event, options = {}) => {
+  assertTrustedIpcSender(event, securityContext());
+  const cleanOptions = sanitizeSaveDialogOptions(options);
+  const result = await dialog.showSaveDialog(mainWindow, cleanOptions);
+  if (
+    result.canceled ||
+    !result.filePath ||
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    event.sender.isDestroyed() ||
+    event.sender !== mainWindow.webContents
+  ) {
+    return result.canceled ? result : { canceled: true, filePath: '' };
+  }
+  const parentRealPath = await fs.promises.realpath(path.dirname(result.filePath));
+  result.filePath = saveApprovals.approve(event.sender.id, result.filePath, { parentRealPath });
+  return result;
+});
+
+ipcMain.handle('desktop:show-open-dialog', async (event, options = {}) => {
+  assertTrustedIpcSender(event, securityContext());
+  const cleanOptions = sanitizeOpenDialogOptions(options);
+  return dialog.showOpenDialog(mainWindow, cleanOptions);
+});
+
+ipcMain.handle('desktop:write-file', async (event, filePath, data) => {
+  assertTrustedIpcSender(event, securityContext());
+  // Validate payload before consuming the single-use approval.
+  const writeBuffer = parseWriteData(data);
+  const { filePath: resolvedPath, expectedParentReal } = saveApprovals.consume(event.sender.id, filePath);
+  const parentReal = await fs.promises.realpath(path.dirname(resolvedPath));
+  assertExpectedParentReal(expectedParentReal, parentReal);
+  const safeTarget = path.join(parentReal, path.basename(resolvedPath));
   try {
-    return app.getPath(name);
-  } catch {
-    return null;
+    const stat = await fs.promises.lstat(safeTarget);
+    if (stat.isSymbolicLink()) {
+      throw new Error('Refusing to write through symbolic link');
+    }
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') throw err;
   }
-});
 
-ipcMain.handle('desktop:show-save-dialog', async (_event, options = {}) => {
-  const win = BrowserWindow.getFocusedWindow() || mainWindow;
-  return dialog.showSaveDialog(win, {
-    title: options.title || 'Save file',
-    defaultPath: options.defaultPath,
-    filters: options.filters || [{ name: 'All Files', extensions: ['*'] }],
-  });
-});
-
-ipcMain.handle('desktop:show-open-dialog', async (_event, options = {}) => {
-  const win = BrowserWindow.getFocusedWindow() || mainWindow;
-  return dialog.showOpenDialog(win, {
-    title: options.title || 'Open file',
-    properties: options.properties || ['openFile'],
-    filters: options.filters || [{ name: 'JSON', extensions: ['json'] }],
-  });
-});
-
-ipcMain.handle('desktop:write-file', async (_event, filePath, data) => {
-  if (typeof data === 'string' && data.startsWith('data:')) {
-    const base64 = data.split(',')[1];
-    await fs.promises.writeFile(filePath, Buffer.from(base64, 'base64'));
-  } else if (typeof data === 'string') {
-    await fs.promises.writeFile(filePath, data, 'utf8');
-  } else if (Buffer.isBuffer(data)) {
-    await fs.promises.writeFile(filePath, data);
-  } else {
-    throw new Error('Unsupported data type for write-file');
-  }
+  await fs.promises.writeFile(safeTarget, writeBuffer);
   return true;
 });
 
-ipcMain.handle('desktop:notify', (_event, { title, body }) => {
+ipcMain.handle('desktop:notify', (event, payload) => {
+  assertTrustedIpcSender(event, securityContext());
+  const { title, body } = sanitizeNotifyPayload(payload);
   if (!Notification.isSupported()) return false;
-  const n = new Notification({ title: title || 'Yumerise', body: body || '' });
+  const n = new Notification({ title, body });
   n.show();
   return true;
 });
 
-app.whenReady().then(() => {
-  buildMenu();
-  createWindow();
+registerSingleInstanceLifecycle(app, {
+  onSecondInstance: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  },
+  onReady: () => {
+    buildMenu();
+    createWindow();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  },
+  onWindowAllClosed: () => {
+    if (process.platform !== 'darwin') app.quit();
+  },
 });

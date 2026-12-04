@@ -112,22 +112,46 @@ test('natural finish flips to finished, and endEarly after it records nothing', 
   }
 });
 
-test('endEarly before finishing keeps state consistent for the next session', async () => {
+test('endEarly failure preserves paused elapsed time and startedAt without losing progress', async () => {
   mock.timers.enable({ apis: ['setInterval', 'Date'] });
   try {
     timer.reset(25);
     timer.start();
     mock.timers.setTime(Date.now() + 90_000); // 90s elapsed
     mock.timers.tick(1000);
+    const beforeRemaining = timer.snapshot().remainingSec;
+    assert.ok(beforeRemaining <= 25 * 60 - 90, 'elapsed time accumulated before endEarly');
 
-    // The write path rejects in Node (no IndexedDB) and must propagate so the
-    // view can report a real failure instead of a fake success.
+    // Without IndexedDB, addSession rejects: timer must pause and preserve the
+    // elapsed progress so the user never loses their focused minutes.
     await assert.rejects(() => timer.endEarly(), 'persistence errors propagate');
 
     const snap = timer.snapshot();
-    assert.equal(snap.running, false, 'timer stopped after endEarly attempt');
-    assert.equal(snap.remainingSec, 25 * 60, 'reset for the next session');
+    assert.equal(snap.running, false, 'timer paused after failed endEarly');
+    assert.equal(snap.inProgress, true, 'elapsed session still in progress and recoverable');
+    assert.equal(snap.remainingSec, beforeRemaining, 'elapsed countdown preserved on failure');
     assert.equal(snap.finished, false);
+    assert.ok(snap.saveError, 'saveError surfaced');
+  } finally {
+    timer.pause();
+    timer.reset(25);
+    mock.timers.reset();
+  }
+});
+
+test('natural finish surfaces saveError on DB failure and retrySave recovers', async () => {
+  mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  try {
+    timer.reset(2);
+    timer.start();
+    mock.timers.setTime(Date.now() + 2 * 60_000 + 2_000);
+    mock.timers.tick(1000);
+
+    await new Promise((resolve) => { setImmediate(resolve); });
+    const snap = timer.snapshot();
+    assert.equal(snap.finished, true);
+    assert.ok(snap.saveError, 'failed complete() sets saveError instead of silent drop');
+    await assert.rejects(() => timer.retrySave());
   } finally {
     timer.pause();
     timer.reset(25);

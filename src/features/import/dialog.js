@@ -19,7 +19,6 @@ import { makeAdapter, COLLECTIONS } from '../../data/import/storage.js';
 
 const COLLECTION_LABELS = {
   tasks: 'Tasks',
-  goals: 'Goals',
   sessions: 'Focus sessions',
   blocks: 'Plan blocks',
 };
@@ -123,14 +122,14 @@ export function openImportDialog({ onImported } = {}) {
       state.existingCache = await adapter.readAll();
     } catch (err) {
       console.error('could not read existing data for preview', err);
-      state.existingCache = { tasks: [], goals: [], sessions: [], blocks: [] };
+      state.existingCache = { tasks: [], sessions: [], blocks: [] };
     }
     return state.existingCache;
   }
 
   function computePlan() {
     if (!state.payload) return null;
-    const existing = state.existingCache || { tasks: [], goals: [], sessions: [], blocks: [] };
+    const existing = state.existingCache || { tasks: [], sessions: [], blocks: [] };
     return buildPlan(state.payload, existing, {
       strategy: state.strategy,
       conflictPolicy: state.conflictPolicy,
@@ -361,7 +360,7 @@ export function openImportDialog({ onImported } = {}) {
           'Adds new records and keeps everything you already have.', state.strategy === 'merge',
           () => { state.strategy = 'merge'; render(); }),
         radioRow('import-strategy', 'replace', 'Replace all data',
-          `Overwrites your current tasks, goals, sessions and plans with this file. ${plan.totals.removed} existing record${plan.totals.removed === 1 ? '' : 's'} would be removed.`,
+          `Overwrites your current tasks, focus sessions and plans with this file. ${plan.totals.removed} existing record${plan.totals.removed === 1 ? '' : 's'} would be removed.`,
           state.strategy === 'replace',
           () => { state.strategy = 'replace'; render(); },
           { danger: true })

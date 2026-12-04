@@ -161,6 +161,6 @@ describe('schedule JSON export', () => {
     assert.equal(envelope.version, 1);
     assert.equal(envelope.kind, 'chatgpt-plan');
     assert.equal(envelope.sessions.length, 0);
-    assert.equal(envelope.goals.length, 0);
+    assert.equal('goals' in envelope, false);
   });
 });

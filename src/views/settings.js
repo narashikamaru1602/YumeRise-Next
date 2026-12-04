@@ -9,6 +9,10 @@ import { pageHead, card } from '../ui/components.js';
 import { toast } from '../ui/kit.js';
 import { getMode, setMode, getAccent, setAccent, getApplied, onThemeChange } from '../core/theme.js';
 import { STORES, getAll, clearAll } from '../core/db.js';
+import { refresh } from '../core/router.js';
+import { todayLabel } from '../core/utils.js';
+import { deleteAllLocalData } from '../data/reset.js';
+import { beginDataClear, clearStoredDuration, resetForDataClear } from '../features/focus/timer.js';
 import { openImportDialog } from '../features/import/dialog.js';
 
 const MODES = [
@@ -130,7 +134,7 @@ export async function settingsView() {
               'div',
               { class: 'switch-text' },
               h('p', { class: 'switch-title' }, 'Stored on this device'),
-              h('p', { class: 'switch-sub' }, 'Tasks, goals, sessions and plans live in this browser\u2019s local storage. Nothing is uploaded.')
+              h('p', { class: 'switch-sub' }, 'Tasks, focus sessions and plans live in this browser\u2019s local storage. Nothing is uploaded.')
             )
           ),
           h(
@@ -158,15 +162,27 @@ export async function settingsView() {
               'button',
               {
                 class: 'btn btn-danger',
-                onClick: async () => {
+                onClick: async (event) => {
+                  const btn = event.currentTarget;
+                  if (btn?.disabled) return;
                   if (!confirm('Delete ALL local data? This cannot be undone.')) return;
+                  if (btn) btn.disabled = true;
                   try {
-                    // One transaction across every store: all-or-nothing.
-                    await clearAll(Object.values(STORES));
+                    // One transaction across every store first; preferences,
+                    // timer, and UI only reset once IndexedDB clear succeeds.
+                    await deleteAllLocalData({
+                      beforeClear: () => beginDataClear(),
+                      clearStores: () => clearAll(Object.values(STORES)),
+                      clearPreferences: () => clearStoredDuration(),
+                      resetTimer: () => resetForDataClear(),
+                      refreshUi: () => refresh(),
+                    });
                     toast('All local data deleted', { type: 'success' });
                   } catch (err) {
                     console.error(err);
                     toast('Could not clear data', { type: 'error' });
+                  } finally {
+                    if (btn && btn.isConnected) btn.disabled = false;
                   }
                 },
               },
@@ -190,12 +206,12 @@ export async function settingsView() {
           h(
             'div',
             { class: 'row' },
-            h('span', { class: 'goal-icon' }, icon('spark')),
+            h('span', { class: 'session-icon', style: { width: '44px', height: '44px', borderRadius: '50%', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'grid', placeItems: 'center', flex: 'none' } }, icon('spark')),
             h(
               'div',
               { class: 'row-main' },
               h('p', { class: 'row-title' }, 'YumeRise Next'),
-              h('p', { class: 'row-sub' }, 'Version 0.1.0 · local-first')
+              h('p', { class: 'row-sub' }, `Version ${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.2.0'} · local-first`)
             )
           ),
           h(
@@ -237,14 +253,13 @@ export async function settingsView() {
 
   async function exportData() {
     try {
-      const [tasks, goals, sessions, blocks] = await Promise.all([
+      const [tasks, sessions, blocks] = await Promise.all([
         getAll(STORES.tasks),
-        getAll(STORES.goals),
         getAll(STORES.sessions),
         getAll(STORES.blocks),
       ]);
-      const payload = { app: 'yumerise-next', version: 1, exportedAt: new Date().toISOString(), tasks, goals, sessions, blocks };
-      downloadJson(payload, `yumerise-next-export-${new Date().toISOString().slice(0, 10)}.json`);
+      const payload = { app: 'yumerise-next', version: 1, exportedAt: new Date().toISOString(), tasks, sessions, blocks };
+      downloadJson(payload, `yumerise-next-export-${todayLabel()}.json`);
       toast('Export downloaded', { type: 'success' });
     } catch (err) {
       console.error(err);
@@ -261,9 +276,8 @@ export async function settingsView() {
    */
   async function exportForChatGpt() {
     try {
-      const [tasks, goals, sessions, blocks] = await Promise.all([
+      const [tasks, sessions, blocks] = await Promise.all([
         getAll(STORES.tasks),
-        getAll(STORES.goals),
         getAll(STORES.sessions),
         getAll(STORES.blocks),
       ]);
@@ -273,20 +287,18 @@ export async function settingsView() {
         version: 1,
         exportedAt: new Date().toISOString(),
         tasks,
-        goals,
         sessions,
         blocks,
         guide: {
-          about: 'YumeRise Next records prepared for analysis in ChatGPT. Upload this file and ask for a summary of task completion, focus time and goal progress.',
+          about: 'YumeRise Next records prepared for analysis in ChatGPT. Upload this file and ask for a summary of task completion, focus time and daily planning.',
           dateFormats: 'Day labels are YYYY-MM-DD (local day). Timestamps are ISO 8601 UTC, e.g. 2026-10-23T18:00:00.000Z.',
           tasks: 'id, title, description, date, startTime, endTime, priority (Low|Medium|High), status (todo|done), checklist [{id,text,done}], createdAt, updatedAt.',
-          goals: 'id, title, kind (active|long), note, progress (0-100), target, current, unit, done (bool), createdAt, updatedAt.',
-          sessions: 'id, minutes (actual recorded focus minutes), startedAt (ISO 8601), note, createdAt.',
-          blocks: 'id, title, date, startTime, endTime, linkedTaskId, createdAt, updatedAt.',
+          sessions: 'id, minutes (actual recorded focus minutes), startedAt (ISO 8601), note, taskId, taskTitle, blockId, createdAt.',
+          blocks: 'id, title, description, date, startTime, endTime, linkedTaskId, createdAt, updatedAt.',
           excluded: 'Not included: appearance settings and preferences (theme, accent, focus duration) and any credentials - YumeRise stores none.',
         },
       };
-      downloadJson(payload, `yumerise-chatgpt-export-${new Date().toISOString().slice(0, 10)}.json`);
+      downloadJson(payload, `yumerise-chatgpt-export-${todayLabel()}.json`);
       toast('ChatGPT export downloaded', { type: 'success' });
     } catch (err) {
       console.error(err);

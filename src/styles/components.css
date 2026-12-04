@@ -393,42 +393,6 @@
 }
 .task-footer .progress { flex: 1; margin-top: 0; }
 
-/* ---------- Goals ---------- */
-.goal-list { display: flex; flex-direction: column; }
-.goal-item { display: flex; gap: var(--space-4); align-items: center; padding: 14px 0; border-top: 1px solid var(--border-subtle); }
-.goal-list .goal-item:first-child { border-top: 0; padding-top: 2px; }
-.goal-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  flex: none;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.goal-icon svg { width: 22px; height: 22px; }
-.goal-icon.emerald { background: var(--emerald-soft); color: var(--emerald); }
-.goal-icon.blue { background: var(--blue-soft); color: var(--blue); }
-.goal-icon.amber { background: var(--amber-soft); color: var(--amber); }
-.goal-body { flex: 1; min-width: 0; }
-.goal-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.goal-sub { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
-.goal-progress { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
-.goal-progress .progress { flex: 1; margin-top: 0; height: 8px; min-width: 80px; }
-.goal-progress .pct {
-  font-size: var(--text-sm);
-  font-weight: 700;
-  color: var(--text);
-  min-width: 46px;
-  text-align: right;
-}
-@media (min-width: 768px) {
-  .goal-progress { flex-wrap: nowrap; }
-  .goal-progress .progress { flex: 0 1 200px; }
-  .goal-progress .pct { flex: none; }
-}
-
 /* ---------- Focus panel (reference: gradient card + glowing ring) ---------- */
 .focus-card {
   position: relative;

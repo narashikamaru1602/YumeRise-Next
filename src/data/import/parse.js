@@ -28,8 +28,8 @@ import {
   safeKeys,
 } from './schema.js';
 
-const COLLECTIONS = ['tasks', 'goals', 'sessions', 'blocks'];
-const KNOWN_KEYS = new Set(['app', 'version', 'exportedAt', 'kind', 'guide', ...COLLECTIONS]);
+const COLLECTIONS = ['tasks', 'sessions', 'blocks'];
+const KNOWN_KEYS = new Set(['app', 'version', 'exportedAt', 'kind', 'guide', 'goals', ...COLLECTIONS]);
 
 /* File kinds this build understands. Anything else is noted and treated as a
    standard export (records are still individually validated either way):
@@ -46,10 +46,9 @@ function unknownFields(record, known) {
 }
 
 const KNOWN_TASK_FIELDS = new Set(['id', 'title', 'description', 'date', 'startTime', 'endTime', 'priority', 'status', 'checklist', 'createdAt', 'updatedAt']);
-const KNOWN_GOAL_FIELDS = new Set(['id', 'title', 'kind', 'note', 'progress', 'target', 'current', 'unit', 'done', 'createdAt', 'updatedAt']);
-const KNOWN_SESSION_FIELDS = new Set(['id', 'minutes', 'startedAt', 'note', 'createdAt']);
-const KNOWN_BLOCK_FIELDS = new Set(['id', 'title', 'date', 'startTime', 'endTime', 'linkedTaskId', 'createdAt', 'updatedAt']);
-const KNOWN_FIELDS = { tasks: KNOWN_TASK_FIELDS, goals: KNOWN_GOAL_FIELDS, sessions: KNOWN_SESSION_FIELDS, blocks: KNOWN_BLOCK_FIELDS };
+const KNOWN_SESSION_FIELDS = new Set(['id', 'minutes', 'startedAt', 'note', 'taskId', 'taskTitle', 'blockId', 'createdAt']);
+const KNOWN_BLOCK_FIELDS = new Set(['id', 'title', 'description', 'date', 'startTime', 'endTime', 'linkedTaskId', 'createdAt', 'updatedAt']);
+const KNOWN_FIELDS = { tasks: KNOWN_TASK_FIELDS, sessions: KNOWN_SESSION_FIELDS, blocks: KNOWN_BLOCK_FIELDS };
 
 /**
  * @param {string} text - raw file contents
@@ -91,8 +90,8 @@ export function parseExportText(text, { now } = {}) {
     };
   }
 
-  /* Structural checks: every collection must be an array when present. */
-  for (const name of COLLECTIONS) {
+  /* Structural checks: every collection (including legacy goals) must be an array when present. */
+  for (const name of [...COLLECTIONS, 'goals']) {
     const value = data[name];
     if (value != null && !Array.isArray(value)) {
       return { ok: false, error: `The export's "${name}" section is not a list.` };
@@ -112,6 +111,13 @@ export function parseExportText(text, { now } = {}) {
   }
   if (data.guide != null) {
     notes.push("The file's analysis guide is documentation only \u2014 nothing from it was imported.");
+  }
+  if (Array.isArray(data.goals) && data.goals.length > 0) {
+    notes.push(
+      `${data.goals.length} legacy goal record${data.goals.length === 1 ? '' : 's'} in this backup ${
+        data.goals.length === 1 ? 'was' : 'were'
+      } safely ignored (the Goal System has been removed).`
+    );
   }
 
   /* ChatGPT plan files: focus sessions are dropped BEFORE validation, so a

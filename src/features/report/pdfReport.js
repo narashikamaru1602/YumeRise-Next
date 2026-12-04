@@ -13,7 +13,7 @@
  *  - Text stays real vector text: selectable, searchable, ChatGPT-readable.
  */
 
-import { longestRun, longestGap, dayShort, dayList, rangeLabel } from '../../data/analytics.js';
+import { longestRun, longestGap, dayCount, dayShort, dayList, rangeLabel } from '../../data/analytics.js';
 import { formatDuration } from '../../core/utils.js';
 
 /* ---------------- palette (light-theme tokens, print-tuned) ----------------
@@ -117,7 +117,8 @@ export function pdfFileName(now = new Date()) {
    ===================================================================== */
 function buildModel(a) {
   const t = a.totals;
-  const daysIn = dayList(a.range.start, a.range.end).length;
+  const daysIn = dayCount(a.range.start, a.range.end);
+  const daysPrev = a.range.prevStart ? dayCount(a.range.prevStart, a.range.prevEnd) : daysIn;
   const bucketWord = a.granularity === 'week' ? 'week' : a.granularity === 'month' ? 'month' : 'day';
   const labels = a.granularity === 'week'
     ? a.series.map((b) => dayShort(b.start))
@@ -126,7 +127,6 @@ function buildModel(a) {
   const prev = a.prev && (a.prev.due + a.prev.focus + a.prev.sessions + a.prev.planned) > 0 ? a.prev : null;
   const run = longestRun(a.calendar.days);
   const gap = longestGap(a.calendar.days);
-  const goals = a.goals || { total: 0, active: 0, done: 0, avgProgress: 0, rows: [] };
 
   const periodLabel = a.range.label || rangeLabel(a.range.start, a.range.end);
   const prevWord = a.range.key === 'week' ? 'the previous week' : a.range.key === 'month' ? 'the previous month' : 'the previous period';
@@ -134,19 +134,20 @@ function buildModel(a) {
   const flags = {
     tasks: t.due > 0 || t.done > 0,
     focus: t.sessions > 0,
-    goals: goals.total > 0,
     planning: t.planned > 0,
     trends: a.series.length > 1 && (t.done > 0 || t.focus > 0),
     prev: prev != null,
   };
+
+  const avgFocusPerDay = Math.round(t.focus / Math.max(1, daysIn));
 
   /* headline metric cards (cover + executive summary share these) */
   const metrics = [
     { label: 'Tasks completed', value: String(t.done), sub: t.due > 0 ? `of ${t.due} due this period` : 'no dated tasks in period' },
     { label: 'Completion rate', value: pctText(t.completion), sub: t.due > 0 ? `${t.done} of ${t.due} due` : 'no tasks due in period' },
     { label: 'Focus time', value: formatDuration(t.focus), sub: flags.focus ? `${t.sessions} session${t.sessions === 1 ? '' : 's'}` : 'no sessions recorded' },
-    { label: 'Avg focus / day', value: formatDuration(t.avgFocus ?? Math.round(t.focus / Math.max(1, daysIn))), sub: 'per calendar day' },
-    { label: 'Active days', value: `${t.activeDays}/${daysIn}`, sub: flags.prev ? `previous ${prev.activeDays}/${daysIn}` : 'days with work logged' },
+    { label: 'Avg focus / day', value: formatDuration(avgFocusPerDay), sub: 'per calendar day' },
+    { label: 'Active days', value: `${t.activeDays}/${daysIn}`, sub: flags.prev ? `previous ${prev.activeDays}/${daysPrev}` : 'days with work logged' },
     { label: 'Avg session', value: t.avgSession ? formatDuration(t.avgSession) : '\u2014', sub: t.avgSession ? 'per recorded session' : 'no sessions in period' },
   ];
 
@@ -165,10 +166,6 @@ function buildModel(a) {
   if (t.activeDays > 0) {
     obs.push(`Active on ${t.activeDays} of ${daysIn} days; best run ${run.len} day${run.len === 1 ? '' : 's'}${run.start ? ` from ${dayShort(run.start)}` : ''}.`);
   }
-  if (goals.active > 0) {
-    const near = (goals.nearTarget || []).length;
-    obs.push(`${goals.active} active goal${goals.active === 1 ? '' : 's'}, averaging ${goals.avgProgress}% progress${near ? `; ${near} at or above 75%` : ''}.`);
-  }
   if (flags.planning) {
     obs.push(`Planned ${formatDuration(t.planned)} against ${formatDuration(t.focus)} actually focused.`);
   }
@@ -176,7 +173,7 @@ function buildModel(a) {
   obs.push('All figures are computed from the records on this device by the same engine as the Progress screen.');
 
   return {
-    a, t, daysIn, bucketWord, labels, prev, run, gap, goals,
+    a, t, daysIn, bucketWord, labels, prev, run, gap,
     periodLabel, prevWord, flags, metrics, observations: obs,
     generatedLabel: new Date().toLocaleString(),
     hasAny: a.hasAnyData !== false,
@@ -613,33 +610,9 @@ function drawFocus(sheet, m, no) {
   sheet.y += 3;
 }
 
-function drawGoalsPlanning(sheet, m, no) {
-  const { goals, t } = m;
-  sheet.section(no, 'Goals and planning', { keep: goals.rows.length ? 24 : 16 });
-
-  if (goals.total > 0 && !goals.active) {
-    sheet.paragraph(`All ${goals.done} of your goals are marked complete. Goals store only current progress, so no goal trend is shown.`, { size: 9.5, gap: 4 });
-  } else if (goals.rows.length) {
-    sheet.paragraph(`${goals.active} active goal${goals.active === 1 ? '' : 's'}, averaging ${goals.avgProgress}% progress. Goals keep current state only \u2014 there is no goal history to chart.`, { size: 9, color: C.muted });
-    const shown = goals.rows.slice(0, 8);
-    for (const g of shown) {
-      sheet.need(12.5);
-      const titleW = CW - 34;
-      sheet.text(g.title, { y: sheet.y + 3.8, size: 9.5, color: C.ink, style: 'bold', max: titleW });
-      sheet.text(`${Math.round(g.progress)}%`, { x: PAGE.ml + CW, y: sheet.y + 3.8, size: 9.5, align: 'right', style: 'bold', color: C.accentDeep });
-      sheet.y += 6;
-      sheet.hBar(PAGE.ml, sheet.y, CW, 3, g.progress / 100, { fill: C.accent, track: C.track });
-      sheet.y += 5;
-      const sub = g.target > 0
-        ? `${g.current} / ${g.target} ${pdfText(g.unit || '')}`.trim()
-        : `${g.kind === 'long' ? 'Long-term goal' : 'Active goal'}`;
-      sheet.text(sub, { y: sheet.y + 2.8, size: 7.5, color: C.muted, max: CW });
-      sheet.y += 5.5;
-    }
-    if (goals.rows.length > shown.length) {
-      sheet.paragraph(`+ ${goals.rows.length - shown.length} more active goal${goals.rows.length - shown.length === 1 ? '' : 's'} shown on the Progress screen.`, { size: 8, color: C.muted, gap: 3 });
-    }
-  }
+function drawPlanning(sheet, m, no) {
+  const { t } = m;
+  sheet.section(no, 'Time planning', { keep: 16 });
 
   if (t.planned > 0) {
     const diff = t.planned - t.focus;
@@ -698,12 +671,12 @@ function drawMethodology(sheet, m, no) {
 
   const lines = [
     `Reporting period: ${m.periodLabel} \u2014 ${m.daysIn} calendar day${m.daysIn === 1 ? '' : 's'}, grouped by ${m.bucketWord}${m.a.series.length ? ` (${m.a.series.length} buckets)` : ''}. Generated ${m.generatedLabel}.`,
-    'Source: the tasks, focus sessions, goals and plan blocks stored in this browser (IndexedDB) by YumeRise Next, analysed by the same engine that renders the Progress screen. The PDF was produced locally; no data was sent to any service.',
+    'Source: the tasks, focus sessions and plan blocks stored in this browser (IndexedDB) by YumeRise Next, analysed by the same engine that renders the Progress screen. The PDF was produced locally; no data was sent to any service.',
     'Definitions \u2014 due: tasks dated inside the period; completion: completed \u00f7 due; focus time: the sum of each recorded session\u2019s actual minutes, counted on the local day of its start; active day: at least one task completed or one focus minute; planned: minutes in plan blocks and scheduled tasks, counted once; averages are per calendar day.',
     flags.prev
       ? `Comparison: figures are compared against ${prevWord}, which contains recorded activity.`
       : 'Comparison: the previous window contains no activity, so no period-over-period change is shown.',
-    'Limitations \u2014 goals store current progress only (no history), so goal trends are not shown; focus time counts recorded sessions only, so untracked focus is invisible; sessions under one whole minute are not recorded; this report reflects data as of the generation date above.',
+    'Limitations \u2014 focus time counts recorded sessions only, so untracked focus is invisible; sessions under one whole minute are not recorded; this report reflects data as of the generation date above.',
     'This PDF contains selectable text, so it can be pasted or uploaded into tools like ChatGPT for further analysis.',
   ];
   for (const line of lines) sheet.paragraph(`\u2013  ${line}`, { size: 8.5, color: C.muted, x: PAGE.ml + 1, width: CW - 4, gap: 2.2 });
@@ -767,11 +740,11 @@ export async function renderProgressPdf(a, { logoDataUrl = null } = {}) {
     drawExecutive(sheet, m, next());
     if (m.flags.tasks) drawProductivity(sheet, m, next());
     if (m.flags.focus) drawFocus(sheet, m, next());
-    if (m.flags.goals || m.flags.planning) drawGoalsPlanning(sheet, m, next());
+    if (m.flags.planning) drawPlanning(sheet, m, next());
     if (m.flags.trends) drawTrends(sheet, m, next());
   } else {
     sheet.section(next(), 'No activity in this period');
-    sheet.paragraph('This period contains no records, so there is nothing to report. Choose a wider range on the Progress screen, or add tasks, sessions or goals first.', { size: 10 });
+    sheet.paragraph('This period contains no records, so there is nothing to report. Choose a wider range on the Progress screen, or add tasks, sessions or plan blocks first.', { size: 10 });
   }
 
   drawMethodology(sheet, m, next());

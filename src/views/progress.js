@@ -1,11 +1,11 @@
 /**
- * Progress screen — full analytics report (overview + sections A–L).
+ * Progress screen — full analytics report (overview + sections A–K).
  *
  * Every figure, chart and sentence is computed by src/data/analytics.js
  * from the records actually stored on this device. Nothing is sampled,
  * estimated or carried over from the design reference. When the data
- * model cannot support a view (no plan blocks, no previous period, no
- * goals), the section says so instead of inventing numbers.
+ * model cannot support a view (no plan blocks, no previous period), the
+ * section says so instead of inventing numbers.
  */
 
 import { h } from '../core/dom.js';
@@ -15,12 +15,12 @@ import { emptyState, loadingState, errorState, segmented, toast } from '../ui/ki
 import {
   groupedBars, areaLine, dualAxis, hBars, donutLegend, hourHeat, showTipAt, hideTip,
 } from '../ui/charts.js';
-import { listTasks, listSessions, listGoals, listBlocks } from '../data/repositories.js';
+import { listTasks, listSessions, listBlocks } from '../data/repositories.js';
 import {
-  RANGES, resolveRange, buildAnalytics, dayList, dayShort, pctChange,
+  RANGES, resolveRange, buildAnalytics, dayCount, dayShort, pctChange,
   activeDaysIn, longestRun, longestGap,
 } from '../data/analytics.js';
-import { todayLabel, formatDuration, labelToDate } from '../core/utils.js';
+import { todayLabel, formatDuration, labelToDate, localDayOf, isValidDateLabel } from '../core/utils.js';
 import { renderProgressPdf, loadLogoDataUrl, pdfFileName } from '../features/report/pdfReport.js';
 
 /* ---------------- palette (tokens only — correct in every theme) ---------------- */
@@ -243,14 +243,16 @@ function sectionA(a, x) {
     series.push({ name: 'Previous period', color: C.prev, values: a.prevSeries.map((b) => b.done) });
   }
 
+  const avgPerBucket = a.totals.avgDonePerBucket ?? a.totals.avgDone;
+
   const graph = h(
     'div',
     {},
     groupedBars({
       labels: x.labels,
       series,
-      avg: a.totals.avgDone,
-      avgLabel: `avg ${a.totals.avgDone}/${x.bucketWord}`,
+      avg: avgPerBucket,
+      avgLabel: `avg ${avgPerBucket}/${x.bucketWord}`,
       aria: `Bar chart of tasks completed per ${x.bucketWord} across ${a.range.label}. Values: ${a.series
         .map((b) => `${b.full} ${b.done}`)
         .join(', ')}.`,
@@ -287,7 +289,7 @@ function sectionA(a, x) {
         : ' Once a previous period exists, day-by-day comparison appears here.'
     ),
     proseP(
-      `The busiest bucket was **${a.bestTaskDay.done} tasks on ${dayShort(a.bestTaskDay.label)}**` +
+      `The busiest day was **${a.bestTaskDay.done} tasks on ${dayShort(a.bestTaskDay.label)}**` +
         (a.worstTaskDay.done !== a.bestTaskDay.done
           ? `, the quietest ${a.worstTaskDay.done} on ${dayShort(a.worstTaskDay.label)}.`
           : '.'),
@@ -937,123 +939,11 @@ function sectionG(a, x) {
   });
 }
 
-function sectionH(a) {
-  const stat = a.goals;
-  if (stat.total === 0) {
-    return sectionEl({
-      letter: 'H',
-      title: 'Goal progress',
-      sub: 'Current state of your goals',
-      graph: na('No goals yet', 'Create a goal on the Goals screen and its progress shows up here immediately.'),
-      prose: [proseP('There are no goals to report on. Goals store only their current progress, so this section never invents a trend.')],
-    });
-  }
-  if (stat.active === 0) {
-    return sectionEl({
-      letter: 'H',
-      title: 'Goal progress',
-      sub: `${stat.done} completed · ${stat.total} total`,
-      graph: na('No active goals', `All ${stat.done} of your goals are marked complete — create a new goal to track ongoing progress.`),
-      prose: [proseP(`Every goal you set is finished: **${stat.done} of ${stat.total} complete**. There is nothing currently in flight to measure.`)],
-      notes: [noteNode('Completed goals stay on the Goals screen.', 'ok')],
-    });
-  }
-
-  const rows = stat.rows;
-  const best = rows[0];
-  const worst = rows[rows.length - 1];
-  const near = stat.nearTarget.length;
-
-  const graph = h(
-    'div',
-    { class: 'pg-goal-list' },
-    ...rows.map((g) =>
-      h(
-        'div',
-        { class: 'pg-goal-row' },
-        h(
-          'div',
-          { class: 'pg-goal-top' },
-          h('b', {}, g.title),
-          h(
-            'span',
-            { class: 'pg-goal-meta' },
-            h('span', {}, `${g.progress}%`),
-            h('span', { class: `pg-tag ${g.progress >= 75 ? 'ok' : 'warn'}` }, g.progress >= 75 ? 'Near target' : 'In progress')
-          )
-        ),
-        h(
-          'div',
-          {
-            class: `pg-track ${g.progress >= 75 ? '' : 'behind'}`.trim(),
-            role: 'progressbar',
-            'aria-valuenow': String(g.progress),
-            'aria-valuemin': '0',
-            'aria-valuemax': '100',
-            'aria-label': `${g.title} progress`,
-          },
-          h('i', { style: { width: `${g.progress}%` } })
-        ),
-        h(
-          'div',
-          { class: 'pg-goal-top' },
-          h(
-            'span',
-            { class: 'pg-goal-note' },
-            g.target > 0
-              ? `${g.current} of ${g.target}${g.unit ? ` ${g.unit}` : ''}${g.remaining != null ? ` · ${g.remaining} to go` : ''}`
-              : g.kind === 'long'
-                ? 'Long-term goal'
-                : 'Active goal'
-          )
-        )
-      )
-    )
-  );
-
-  const prose = [
-    proseP(
-      `**${stat.active} goal${stat.active === 1 ? ' is' : 's are'} active**, averaging **${stat.avgProgress}% progress**.`,
-      ` **${best.title} leads at ${best.progress}%**`,
-      best.target > 0 ? ` (${best.current} of ${best.target}${best.unit ? ` ${best.unit}` : ''}).` : '.',
-      ` ${near} of ${stat.active} sit at or above the 75% mark.`
-    ),
-    proseP(
-      stat.active > 1
-        ? `The lightest is **${worst.title} at ${worst.progress}%**${worst.remaining != null ? `, with ${worst.remaining} ${worst.unit || 'units'} left to reach ${worst.target}` : ''}.`
-        : '',
-      ' Goals only store their current value — no history exists, so no week-on-week change is claimed for them.'
-    ),
-  ];
-
-  return sectionEl({
-    letter: 'H',
-    title: 'Goal progress',
-    sub: `${stat.active} active goal${stat.active === 1 ? '' : 's'} · current progress (no history is stored for goals)`,
-    legend: [sw('Near target (≥75%)', 'var(--success)'), sw('In progress', 'var(--amber)')],
-    graph,
-    kpis: [
-      kpi('Active goals', String(stat.active), `${stat.done} completed`, 'ok'),
-      kpi('Average progress', `${stat.avgProgress}%`, 'across active goals'),
-      kpi('Furthest along', `${best.progress}%`, best.title, 'ok'),
-      kpi('Near target', `${near} of ${stat.active}`, 'at ≥75% progress', near ? 'ok' : 'warm'),
-    ],
-    prose,
-    notes: [
-      noteNode(`${near} goal${near === 1 ? '' : 's'} at or above 75% — including ${best.title}.`, 'ok'),
-      stat.active > 1
-        ? noteNode(`${worst.title} is the longest way to go at ${worst.progress}%.`, worst.progress < 50 ? 'warn' : '')
-        : noteNode('Single active goal — nothing to compare against.'),
-      noteNode('Progress comes from the value you set on the Goals screen; the app never adjusts it for you.'),
-    ],
-  });
-}
-
-function sectionI(a, x) {
+function sectionH(a, x) {
   const due = a.totals.due;
   if (due === 0) {
     return sectionEl({
-      letter: 'I',
+      letter: 'H',
       title: 'Priority analysis',
       sub: `${a.range.label} · completed vs still open`,
       graph: na('No tasks due in this period', 'Priority analysis needs tasks with a due date inside the selected range.'),
@@ -1117,7 +1007,7 @@ function sectionI(a, x) {
   ];
 
   return sectionEl({
-    letter: 'I',
+    letter: 'H',
     title: 'Priority analysis',
     sub: `${a.range.label} · what was completed out of the ${due} tasks due, split by priority`,
     legend: [sw('Completed', C.primary), sw('Still due', C.prev)],
@@ -1151,7 +1041,7 @@ function sectionI(a, x) {
   });
 }
 
-function sectionJ(a, x) {
+function sectionI(a, x) {
   const cal = a.calendar;
   const total = cal.days.length;
   const noDataDays = cal.days.filter((d) => d.noData).length;
@@ -1159,7 +1049,7 @@ function sectionJ(a, x) {
 
   if (cal.active === 0) {
     return sectionEl({
-      letter: 'J',
+      letter: 'I',
       title: 'Consistency',
       sub: `${dayShort(cal.start)} – ${dayShort(cal.end)} · activity per day`,
       graph: na(
@@ -1288,7 +1178,7 @@ function sectionJ(a, x) {
   ];
 
   return sectionEl({
-    letter: 'J',
+    letter: 'I',
     title: 'Consistency',
     sub: `${dayShort(cal.start)} – ${dayShort(cal.end)} · tasks completed per day${cal.truncated ? ' · most recent 90 days' : ''}`,
     legend: [sw('Active day', C.primary), sw('No activity', 'var(--surface-muted)')],
@@ -1310,10 +1200,10 @@ function sectionJ(a, x) {
   });
 }
 
-function sectionK(a, x) {
+function sectionJ(a, x) {
   if (!a.prev || !a.deltas) {
     return sectionEl({
-      letter: 'K',
+      letter: 'J',
       title: 'Period-over-period comparison',
       sub: `${a.range.label} · no previous period to compare`,
       graph: na(
@@ -1400,7 +1290,7 @@ function sectionK(a, x) {
   ];
 
   return sectionEl({
-    letter: 'K',
+    letter: 'J',
     title: 'Period-over-period comparison',
     sub: `${a.range.label} vs ${x.prevLabel} · every headline metric`,
     legend: [sw(x.prevLabel, C.prev), sw('This period', C.primary)],
@@ -1425,7 +1315,7 @@ function sectionK(a, x) {
   });
 }
 
-function sectionL(a, x) {
+function sectionK(a, x) {
   const deltas = a.deltas;
   const deltaRows = deltas
     ? [
@@ -1569,7 +1459,7 @@ function sectionL(a, x) {
   ];
 
   return sectionEl({
-    letter: 'L',
+    letter: 'K',
     title: 'Insights and milestones',
     sub: 'What changed, and the moments that defined the period',
     legend: [sw('Improvement', 'var(--success)'), sw('Decline', 'var(--rose)')],
@@ -1606,10 +1496,10 @@ export async function progressView() {
   root.replaceChildren(loadingState('Crunching your numbers…'));
 
   async function loadData() {
-    const [tasks, sessions, goals, blocks] = await Promise.all([
-      listTasks(), listSessions(), listGoals(), listBlocks(),
+    const [tasks, sessions, blocks] = await Promise.all([
+      listTasks(), listSessions(), listBlocks(),
     ]);
-    state.data = { tasks, sessions, goals, blocks };
+    state.data = { tasks, sessions, blocks };
   }
 
   /**
@@ -1659,27 +1549,25 @@ export async function progressView() {
     const today = todayLabel();
 
     // Earliest stored day feeds resolveRange('all'); derive from raw records
-    // so the all-time window starts at real history, not an arbitrary floor.
+    // using local calendar days so the all-time window starts at real history.
     let dataStart = null;
     const noteStart = (label) => {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(label) && (!dataStart || label < dataStart)) dataStart = label;
+      if (isValidDateLabel(label) && (!dataStart || label < dataStart)) dataStart = label;
     };
-    for (const rec of [...data.tasks, ...data.goals, ...data.blocks]) noteStart(String(rec.createdAt || '').slice(0, 10));
-    for (const s of data.sessions) noteStart(String(s.startedAt || '').slice(0, 10));
+    for (const rec of [...data.tasks, ...data.blocks]) {
+      noteStart(rec.date);
+      noteStart(localDayOf(rec.createdAt));
+    }
+    for (const s of data.sessions) noteStart(localDayOf(s.startedAt));
 
     const range = resolveRange(state.rangeKey, state.offset, today, dataStart);
     const built = buildAnalytics(data, range, { today });
 
     /*
-     * Honest-comparison normalisation (the engine's raw fields are kept
-     * intact; these three corrections are computed here):
-     *  1. A bounded range always has a previous window, so the engine returns
-     *     a zeroed totals object for it. An empty window is shown as "no
-     *     comparison", never as 0 → 0 fake deltas.
-     *  2. Engine prev.activeDays is always 0 (derived from the current
-     *     period's maps) — recompute it from raw records.
-     *  3. Engine calendar runStart/gapStart remember the most recent run,
-     *     not the longest — re-pair them with their true lengths.
+     * Recompute view-level comparison baselines directly from raw records:
+     * a bounded range always produces a previous window even when no records
+     * exist there, so we suppress deltas ("no comparison") unless history
+     * exists in that window, and re-verify activeDays/streaks identically to PDF.
      */
     const prevHasData =
       !!built.prev && built.prev.due + built.prev.focus + built.prev.sessions + built.prev.planned > 0;
@@ -1726,8 +1614,8 @@ export async function progressView() {
       range.key === 'week' ? 'previous week' : range.key === 'month' ? 'previous month' : 'previous period';
     const prevLabel =
       range.key === 'week' ? 'Previous week' : range.key === 'month' ? 'Previous month' : 'Previous period';
-    const daysIn = dayList(range.start, range.end).length;
-    const daysPrev = range.prevStart ? dayList(range.prevStart, range.prevEnd).length : 0;
+    const daysIn = dayCount(range.start, range.end);
+    const daysPrev = range.prevStart ? dayCount(range.prevStart, range.prevEnd) : 0;
     const prevAligned = prev != null && a.prevSeries.length === a.series.length;
 
     // True per-calendar-day averages (engine totals.avg* are per bucket).
@@ -1791,7 +1679,7 @@ export async function progressView() {
         emptyState({
           iconName: 'progress',
           title: 'Nothing to show yet',
-          hint: 'Add tasks, finish focus sessions, or set goals — your progress report appears here once real activity exists.',
+          hint: 'Add tasks, finish focus sessions, or plan time blocks — your progress report appears here once real activity exists.',
         })
       );
       return;
@@ -1847,7 +1735,7 @@ export async function progressView() {
 
     root.appendChild(metrics);
 
-    /* ---- sections A–L ---- */
+    /* ---- sections A–K ---- */
     root.appendChild(
       h(
         'div',
@@ -1859,11 +1747,10 @@ export async function progressView() {
         sectionE(a, x),
         sectionF(a, x),
         sectionG(a, x),
-        sectionH(a),
+        sectionH(a, x),
         sectionI(a, x),
         sectionJ(a, x),
-        sectionK(a, x),
-        sectionL(a, x)
+        sectionK(a, x)
       )
     );
 
@@ -1877,9 +1764,9 @@ export async function progressView() {
           'p',
           {},
           strongNodes(
-            '**Computed from your data.** Every figure, chart and sentence above is derived from the tasks, focus sessions, goals and plan blocks stored on this device — nothing is sampled, estimated or padded. ' +
+            '**Computed from your data.** Every figure, chart and sentence above is derived from the tasks, focus sessions and plan blocks stored on this device — nothing is sampled, estimated or padded. ' +
               'Comparisons use the immediately preceding window; when that window is empty or a different length, the analysis says so instead of implying a change. ' +
-              'Goal progress reflects only the value you set, and focus-by-priority is matched through linked time blocks — where either is missing, the section reports that honestly.'
+              'Focus-by-priority matches sessions through associated tasks or linked time blocks — where missing, the section reports that honestly.'
           )
         )
       )

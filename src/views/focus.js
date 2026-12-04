@@ -5,12 +5,13 @@
  */
 
 import { h } from '../core/dom.js';
+import { navigate } from '../core/router.js';
 import { pageHead, card, focusPanel, sessionRow } from '../ui/components.js';
-import { emptyState, loadingState, errorState, toast } from '../ui/kit.js';
+import { emptyState, loadingState, errorState, toast, field, selectInput } from '../ui/kit.js';
 import { barChart } from '../ui/charts.js';
-import { listSessions, deleteSession } from '../data/repositories.js';
+import { listSessions, listTasks, listBlocks, deleteSession } from '../data/repositories.js';
 import * as timer from '../features/focus/timer.js';
-import { todayLabel, formatDuration, startOfWeek, dayIndex, weekLabels } from '../core/utils.js';
+import { todayLabel, formatDuration, formatDateShort, formatTime, summarizeWeekSessions, summarizeTaskFocus } from '../core/utils.js';
 
 export async function focusView() {
   const root = h('div', { class: 'page' });
@@ -21,47 +22,29 @@ export async function focusView() {
     root.replaceChildren(loadingState('Loading focus data…'));
 
     let sessions;
-    let today;
-    let weekStart;
-    let weekSessions;
+    let tasks;
+    let blocks;
     let weekMinutes;
     let todayMinutes;
     let weekData;
     try {
-      sessions = await listSessions();
-
-      /* A malformed stored record must degrade gracefully (kept in the log,
-         left out of date buckets) instead of crashing the whole view. */
-      const dayOf = (s) =>
-        typeof s.startedAt === 'string' && s.startedAt.length >= 10
-          ? s.startedAt.slice(0, 10)
-          : null;
-      const minOf = (s) => (Number.isFinite(Number(s.minutes)) ? Math.max(0, Number(s.minutes)) : 0);
-
-      today = todayLabel();
-      weekStart = startOfWeek(today);
-      weekSessions = sessions.filter((s) => {
-        const d = dayOf(s);
-        return d !== null && d >= weekStart;
-      });
-      weekMinutes = weekSessions.reduce((sum, s) => sum + minOf(s), 0);
-      todayMinutes = sessions
-        .filter((s) => dayOf(s) === today)
-        .reduce((sum, s) => sum + minOf(s), 0);
-
-      weekData = weekLabels().map((label, index) => ({
-        label,
-        value: sessions
-          .filter((s) => {
-            const d = dayOf(s);
-            return d !== null && d >= weekStart && dayIndex(d) === index;
-          })
-          .reduce((sum, s) => sum + minOf(s), 0),
-      }));
+      [sessions, tasks, blocks] = await Promise.all([listSessions(), listTasks(), listBlocks()]);
+      ({ weekMinutes, todayMinutes, weekData } = summarizeWeekSessions(sessions, todayLabel()));
     } catch (err) {
       console.error('sessions load failed', err);
       root.replaceChildren(errorState('Focus sessions could not be read.', render));
       return;
+    }
+
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+    const blockById = new Map(blocks.map((b) => [b.id, b]));
+    const taskFocusMap = summarizeTaskFocus(sessions);
+
+    const preSnap = timer.snapshot();
+    if (preSnap.taskId) {
+      const matched = taskById.get(preSnap.taskId);
+      if (matched) timer.syncTaskMetadata(matched);
+      else timer.clearDeletedTask(preSnap.taskId);
     }
 
     root.replaceChildren();
@@ -81,6 +64,98 @@ export async function focusView() {
     const snap = timer.snapshot();
     const inProgress = snap.inProgress;
     const isPreset = timer.PRESETS.includes(snap.durationMin);
+    const selectedTask = snap.taskId ? taskById.get(snap.taskId) || null : null;
+    const selectedBlock = snap.blockId ? blockById.get(snap.blockId) || null : null;
+    const selectedTaskStats = selectedTask ? taskFocusMap.get(selectedTask.id) || null : null;
+
+    // Task selection (optional): associate a task before starting or run Quick Focus.
+    const today = todayLabel();
+    const selectableTasks = tasks
+      .filter((t) => t.status !== 'done' || t.id === snap.taskId)
+      .sort((a, b) => {
+        if (a.id === snap.taskId) return -1;
+        if (b.id === snap.taskId) return 1;
+        if ((a.date === today) !== (b.date === today)) return a.date === today ? -1 : 1;
+        return a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
+      });
+
+    const taskSelect = selectInput(
+      [
+        { value: '', label: 'No task linked (Quick Focus)', selected: !snap.taskId },
+        ...selectableTasks.map((t) => ({
+          value: t.id,
+          label: `${t.title}${t.date ? ` · ${formatDateShort(t.date)}` : ''}${t.status === 'done' ? ' (done)' : ''}`,
+          selected: snap.taskId === t.id,
+        })),
+      ],
+      {
+        'aria-label': 'Task for this Focus session',
+        ...(inProgress || snap.persisting || snap.pendingSession ? { disabled: true } : {}),
+        onChange: (event) => {
+          const nextId = event.target.value || null;
+          const nextTask = nextId ? taskById.get(nextId) || null : null;
+          const ok = timer.setTaskContext({
+            taskId: nextTask ? nextTask.id : null,
+            taskTitle: nextTask ? nextTask.title : '',
+            blockId: null,
+          });
+          if (!ok) {
+            toast('Finish or reset the session before switching tasks.', { type: 'info' });
+          }
+          render();
+        },
+      }
+    );
+
+    const contextLines = [];
+    if (selectedBlock) {
+      const start = selectedBlock.startTime ? formatTime(`2000-01-01T${selectedBlock.startTime}:00`) : '';
+      const end = selectedBlock.endTime ? formatTime(`2000-01-01T${selectedBlock.endTime}:00`) : '';
+      contextLines.push(`Plan block: ${selectedBlock.title}${start ? ` (${start}${end ? `–${end}` : ''})` : ''}`);
+    }
+    if (selectedTask) {
+      const statsText = selectedTaskStats
+        ? `${formatDuration(selectedTaskStats.minutes)} focused across ${selectedTaskStats.count} session${selectedTaskStats.count === 1 ? '' : 's'}`
+        : 'No focus logged on this task yet';
+      contextLines.push(`${selectedTask.priority} priority · ${statsText}`);
+    } else if (!snap.taskTitle) {
+      contextLines.push(
+        selectableTasks.length
+          ? 'Pick a task above to track time against it, or start Quick Focus anytime.'
+          : 'No open tasks available — start Quick Focus or add tasks in My Tasks.'
+      );
+    }
+
+    left.appendChild(
+      h(
+        'div',
+        { class: 'card focus-task-card' },
+        field('Focusing on', taskSelect, {
+          hint: contextLines.join(' · '),
+        }),
+        (snap.taskId || snap.blockId) && !inProgress && !snap.persisting && !snap.pendingSession
+          ? h(
+              'div',
+              { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', marginTop: 'var(--space-2)' } },
+              selectedTask
+                ? h('button', { type: 'button', class: 'text-link', onClick: () => navigate('tasks') }, 'View in My Tasks')
+                : h('span', {}),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'text-link',
+                  onClick: () => {
+                    timer.clearTaskContext();
+                    render();
+                  },
+                },
+                'Clear task link'
+              )
+            )
+          : null
+      )
+    );
 
     // One exit for every duration change: the timer refuses mid-session
     // changes itself, but the controls are also disabled while a session is
@@ -152,6 +227,16 @@ export async function focusView() {
         onStart: () => timer.start(),
         onPause: () => timer.pause(),
         onReset: () => { timer.reset(); render(); },
+        onRetrySave: async () => {
+          try {
+            const saved = await timer.retrySave();
+            if (saved) toast('Session saved', { type: 'success' });
+          } catch (err) {
+            console.error(err);
+            toast('Could not save the completed session.', { type: 'error' });
+          }
+          if (!disposed) render();
+        },
       })
     );
 
@@ -221,7 +306,7 @@ export async function focusView() {
         const row = h(
           'li',
           {},
-          sessionRow(session),
+          sessionRow(session, { taskById, blockById }),
           h(
             'div',
             { style: { textAlign: 'right', marginTop: '-28px' } },
@@ -261,6 +346,7 @@ export async function focusView() {
     if (disposed) return;
     if (disposeTimer) disposeTimer();
     let seenRecorded = timer.snapshot().recordedSeq;
+    let seenSaveError = timer.snapshot().saveError;
     disposeTimer = timer.subscribe((state) => {
       if (disposed) return;
       const ring = root.querySelector('.focus-timer');
@@ -271,16 +357,29 @@ export async function focusView() {
       const label = ring.querySelector('.label');
       if (label) label.textContent = state.finished ? 'Done' : state.running ? 'Focusing' : 'Ready';
 
+      if (state.finished && state.saveError && state.saveError !== seenSaveError) {
+        seenSaveError = state.saveError;
+        toast(state.saveError, { type: 'error' });
+      } else if (!state.saveError) {
+        seenSaveError = null;
+      }
+
       const primary = root.querySelector('.focus-actions .btn-primary, .focus-actions .btn-secondary');
       if (!primary) return;
+      const retryBtn = root.querySelector('.focus-actions .btn-retry-save');
+      const taskChipText = root.querySelector('.focus-task-chip')?.textContent?.trim() || '';
       const text = primary.textContent.trim();
       const showsPause = text === 'Pause';
       const showsComplete = text === 'Session complete';
+      const wantRetry = Boolean(state.finished && state.saveError);
       const shapeChanged =
         (state.running && !showsPause) ||
         (!state.running && showsPause) ||
         (state.finished && !showsComplete) ||
-        (!state.finished && showsComplete);
+        (!state.finished && showsComplete) ||
+        (wantRetry !== Boolean(retryBtn)) ||
+        (retryBtn && Boolean(retryBtn.disabled) !== Boolean(state.persisting)) ||
+        (taskChipText !== (state.taskTitle || ''));
       // Re-render when the controls no longer match the timer, or when a
       // session has just been persisted (so the log and stats include it).
       const dataChanged = state.recordedSeq !== seenRecorded;

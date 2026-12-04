@@ -1,5 +1,5 @@
 /**
- * Home screen — greeting, neutral stat row, today's tasks, active goals,
+ * Home screen — greeting, neutral stat row, today's tasks,
  * focus panel and the weekly focus chart. All values come from real stored
  * data (IndexedDB); when there is no data yet, honest empty states show.
  */
@@ -7,14 +7,12 @@
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { navigate, refresh } from '../core/router.js';
-import { greeting, statCard, taskItem, goalItem, card, focusPanel } from '../ui/components.js';
+import { greeting, statCard, taskItem, card, focusPanel } from '../ui/components.js';
 import { emptyState, loadingState, errorState, toast } from '../ui/kit.js';
 import { barChart } from '../ui/charts.js';
-import { listTasks, toggleTask } from '../data/repositories.js';
-import { listGoals } from '../data/repositories.js';
-import { listSessions } from '../data/repositories.js';
+import { listTasks, toggleTask, listSessions } from '../data/repositories.js';
 import * as timer from '../features/focus/timer.js';
-import { todayLabel, formatDateLong, formatDuration, startOfWeek, dayIndex, weekLabels } from '../core/utils.js';
+import { todayLabel, formatDateLong, formatDuration, summarizeWeekSessions, summarizeTaskFocus } from '../core/utils.js';
 
 export async function homeView() {
   const root = h('div', { class: 'page' });
@@ -25,33 +23,26 @@ export async function homeView() {
 
   async function render() {
     try {
-      const [tasks, goals, sessions] = await Promise.all([listTasks(), listGoals(), listSessions()]);
+      const [tasks, sessions] = await Promise.all([listTasks(), listSessions()]);
+      const taskById = new Map(tasks.map((t) => [t.id, t]));
+      const snapPre = timer.snapshot();
+      if (snapPre.taskId) {
+        const linked = taskById.get(snapPre.taskId);
+        if (linked) timer.syncTaskMetadata(linked);
+        else timer.clearDeletedTask(snapPre.taskId);
+      }
+
       const today = todayLabel();
       const todayTasks = tasks.filter((t) => t.date === today);
       const doneToday = todayTasks.filter((t) => t.status === 'done').length;
-      const activeGoals = goals.filter((g) => !g.done && g.kind === 'active').slice(0, 3);
+      const taskFocusMap = summarizeTaskFocus(sessions);
 
-      const weekStart = startOfWeek(today);
-      const weekMinutes = sessions
-        .filter((s) => {
-          const label = s.startedAt.slice(0, 10);
-          return label >= weekStart && label <= today;
-        })
-        .reduce((sum, s) => sum + s.minutes, 0);
-
-      const todayMinutes = sessions
-        .filter((s) => s.startedAt.slice(0, 10) === today)
-        .reduce((sum, s) => sum + s.minutes, 0);
-
-      const weekData = weekLabels().map((label, index) => ({
-        label,
-        value: sessions
-          .filter((s) => {
-            const d = s.startedAt.slice(0, 10);
-            return d >= weekStart && dayIndex(d) === index;
-          })
-          .reduce((sum, s) => sum + s.minutes, 0),
-      }));
+      const {
+        todayMinutes,
+        weekMinutes,
+        weekSessionsCount,
+        weekData,
+      } = summarizeWeekSessions(sessions, today);
 
       const completion = todayTasks.length ? (doneToday / todayTasks.length) * 100 : 0;
 
@@ -85,7 +76,7 @@ export async function homeView() {
           }),
           statCard({
             label: 'Sessions',
-            value: String(sessions.filter((s) => s.startedAt.slice(0, 10) >= weekStart).length),
+            value: String(weekSessionsCount),
             meta: 'this week',
           })
         )
@@ -93,7 +84,7 @@ export async function homeView() {
 
       const contentGrid = h('div', { class: 'content-grid' });
 
-      /* ---- Left column: tasks + goals ---- */
+      /* ---- Left column: today's tasks ---- */
       const left = h('div', {});
 
       const todayList = h('ul', { class: 'task-list', role: 'list' });
@@ -112,6 +103,7 @@ export async function homeView() {
           todayList.appendChild(
             taskItem(task, {
               showDate: false,
+              focusStats: taskFocusMap.get(task.id) || null,
               onToggle: async (done) => {
                 try {
                   await toggleTask(task.id, done);
@@ -138,25 +130,6 @@ export async function homeView() {
           body: todayList,
         })
       );
-
-      const goalList = h('div', { class: 'goal-list' });
-      if (!activeGoals.length) {
-        goalList.appendChild(
-          emptyState({
-            iconName: 'goals',
-            title: 'No active goals',
-            hint: 'Goals give your days direction. Add one when you are ready.',
-            actionLabel: 'Add a goal',
-            onAction: () => navigate('goals'),
-          })
-        );
-      } else {
-        activeGoals.forEach((goal, index) => {
-          goalList.appendChild(goalItem(goal, { toneIndex: index }));
-        });
-      }
-
-      left.appendChild(card({ title: 'Active goals', body: goalList }));
       contentGrid.appendChild(left);
 
       /* ---- Right column: focus + week chart ---- */
@@ -170,6 +143,16 @@ export async function homeView() {
           // so without this the primary button kept saying "Resume" after a
           // reset (focus view already re-rendered here).
           onReset: () => { timer.reset(); render(); },
+          onRetrySave: async () => {
+            try {
+              const saved = await timer.retrySave();
+              if (saved) toast('Session saved', { type: 'success' });
+            } catch (err) {
+              console.error(err);
+              toast('Could not save the completed session.', { type: 'error' });
+            }
+            if (!disposed) render();
+          },
         })
       );
 
@@ -198,6 +181,8 @@ export async function homeView() {
       /* ---- Timer live updates ---- */
       if (disposed) return;
       if (disposeTimer) disposeTimer();
+      let seenRecorded = timer.snapshot().recordedSeq;
+      let seenSaveError = timer.snapshot().saveError;
       disposeTimer = timer.subscribe((state) => {
         if (disposed) return;
         const ring = root.querySelector('.focus-timer');
@@ -208,20 +193,32 @@ export async function homeView() {
         const label = ring.querySelector('.label');
         if (label) label.textContent = state.finished ? 'Done' : state.running ? 'Focusing' : 'Ready';
 
-        // Keep the buttons truthful. The panel is built once per render, so
-        // without this the Start/Pause/End buttons stopped matching the timer
-        // after the first state change (the primary button went inert).
-        // Re-rendering also refreshes the focus stats once a session completes.
+        if (state.finished && state.saveError && state.saveError !== seenSaveError) {
+          seenSaveError = state.saveError;
+          toast(state.saveError, { type: 'error' });
+        } else if (!state.saveError) {
+          seenSaveError = null;
+        }
+
         const primary = root.querySelector('.focus-actions .btn-primary')
           || root.querySelector('.focus-actions .btn-secondary');
+        const retryBtn = root.querySelector('.focus-actions .btn-retry-save');
+        const taskChipText = root.querySelector('.focus-task-chip')?.textContent?.trim() || '';
         const text = primary ? primary.textContent.trim() : '';
         const showsPause = text === 'Pause';
         const showsComplete = text === 'Session complete';
+        const wantRetry = Boolean(state.finished && state.saveError);
+        const dataChanged = state.recordedSeq !== seenRecorded;
+        if (dataChanged) seenRecorded = state.recordedSeq;
         if (
+          dataChanged ||
+          (taskChipText !== (state.taskTitle || '')) ||
           (state.running && !showsPause) ||
           (!state.running && showsPause) ||
           (state.finished && !showsComplete) ||
-          (!state.finished && showsComplete)
+          (!state.finished && showsComplete) ||
+          (wantRetry !== Boolean(retryBtn)) ||
+          (retryBtn && Boolean(retryBtn.disabled) !== Boolean(state.persisting))
         ) {
           render();
         }

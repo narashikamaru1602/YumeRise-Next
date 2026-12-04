@@ -423,56 +423,6 @@
 .pg-tip b { display: block; font-size: 12.6px; font-weight: 700; }
 .pg-tip span { opacity: 0.78; }
 
-/* ---------------- goal rows (section H) ---------------- */
-
-.pg-goal-list { display: flex; flex-direction: column; }
-.pg-goal-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 11px 0;
-  border-bottom: 1px dashed var(--border);
-}
-.pg-goal-row:last-child { border-bottom: 0; }
-.pg-goal-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.pg-goal-top b { font-size: 14px; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pg-goal-meta {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 12px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.pg-tag {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 3px 8px;
-  border-radius: var(--radius-full);
-}
-.pg-tag.ok { background: var(--success-soft); color: var(--success); }
-.pg-tag.warn { background: var(--amber-soft); color: var(--amber); }
-.pg-track {
-  height: 9px;
-  border-radius: 8px;
-  background: var(--surface-sunken);
-  overflow: hidden;
-}
-.pg-track i {
-  display: block;
-  height: 100%;
-  border-radius: 8px;
-  background: var(--progress-fill);
-}
-.pg-track.behind i { background: var(--amber); }
-.pg-goal-note { font-size: 12px; color: var(--text-muted); }
-
 /* ---------------- consistency calendar (section J) ---------------- */
 
 .pg-cal { display: flex; flex-direction: column; gap: 6px; }

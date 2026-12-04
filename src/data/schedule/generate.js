@@ -3,7 +3,7 @@
  * Builds paired task + timetable block records for one local calendar day.
  */
 
-import { uid, timeToMinutes, minutesToTime } from '../../core/utils.js';
+import { uid, timeToMinutes, minutesToTime, todayLabel } from '../../core/utils.js';
 import { ACTIVITY, defaultOptionsForDate } from './defaults.js';
 
 /**
@@ -85,7 +85,7 @@ function pushItem(items, occupied, spec) {
  * @returns {GeneratedSchedule}
  */
 export function generateDailySchedule(options = {}) {
-  const base = defaultOptionsForDate(options.date || defaultOptionsForDate(new Date().toISOString().slice(0, 10)).date);
+  const base = defaultOptionsForDate(options.date || todayLabel());
   const opts = { ...base, ...options, date: options.date || base.date };
   const notes = [];
   const items = [];
@@ -318,7 +318,7 @@ export function materializeFromItems(date, items) {
   const now = new Date().toISOString();
   const tasks = [];
   const blocks = [];
-  const sorted = items.slice().sort((a, b) => (a.startTime < b.startTime ? -1 : 1));
+  const sorted = items.slice().sort((a, b) => (a.startTime < b.startTime ? -1 : a.startTime > b.startTime ? 1 : 0));
   for (const item of sorted) {
     const taskId = item.taskId || uid();
     const blockId = item.blockId || uid();

@@ -7,9 +7,9 @@ import path from 'node:path';
 import { parseExportText } from '../src/data/import/parse.js';
 import { buildPlan, describePlan, sameRecord } from '../src/data/import/plan.js';
 import { commitPlan } from '../src/data/import/apply.js';
-import { LIMITS, normalizeTask, normalizeSession, normalizeGoal, isTimeLabel } from '../src/data/import/schema.js';
+import { LIMITS, normalizeTask, normalizeSession, isTimeLabel } from '../src/data/import/schema.js';
 
-const EMPTY = { tasks: [], goals: [], sessions: [], blocks: [] };
+const EMPTY = { tasks: [], sessions: [], blocks: [] };
 
 /* ---------- fixtures ---------- */
 
@@ -127,7 +127,7 @@ async function runMerge(text, existing, options = {}) {
 
 /* ============ 1. valid export file ============ */
 
-test('a file produced by YumeRise export parses, plans and imports', async () => {
+test('a file produced by YumeRise export parses, plans and imports (safely ignoring legacy goals)', async () => {
   const text = exportFile({
     tasks: [makeTask()],
     goals: [makeGoal()],
@@ -138,25 +138,25 @@ test('a file produced by YumeRise export parses, plans and imports', async () =>
   const parsed = parseExportText(text);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.payload.version, 1);
-  assert.deepEqual(parsed.payload.counts, { tasks: 1, goals: 1, sessions: 1, blocks: 1 });
-  assert.equal(parsed.payload.total, 4);
+  assert.deepEqual(parsed.payload.counts, { tasks: 1, sessions: 1, blocks: 1 });
+  assert.equal(parsed.payload.total, 3);
   assert.equal(parsed.payload.invalid.length, 0);
+  assert.ok(parsed.payload.notes.some((n) => /legacy goal record/i.test(n)));
 
   const plan = buildPlan(parsed.payload, EMPTY);
-  assert.equal(plan.totals.add, 4);
+  assert.equal(plan.totals.add, 3);
   assert.equal(plan.totals.conflicts, 0);
 
   const adapter = fakeAdapter();
   const result = await commitPlan(plan, adapter);
 
   assert.equal(result.committed, true);
-  assert.equal(result.counts.added, 4);
+  assert.equal(result.counts.added, 3);
   const stored = adapter.raw();
   assert.equal(stored.tasks.length, 1);
   assert.equal(stored.tasks[0].title, 'Write the quarterly report');
   assert.equal(stored.tasks[0].priority, 'High');
   assert.equal(stored.tasks[0].checklist[0].id, 'c-1', 'checklist ids are preserved');
-  assert.equal(stored.goals[0].progress, 40);
   assert.equal(stored.sessions[0].minutes, 50);
   assert.equal(stored.blocks[0].linkedTaskId, 't-1');
 });
@@ -269,8 +269,7 @@ test('invalid records are skipped and reported; valid ones still import', () => 
   assert.equal(parsed.ok, true, 'a partly-bad file still parses');
   assert.equal(parsed.payload.counts.tasks, 1);
   assert.equal(parsed.payload.counts.sessions, 1);
-  assert.equal(parsed.payload.counts.goals, 0);
-  assert.equal(parsed.payload.invalid.length, 11);
+  assert.equal(parsed.payload.invalid.length, 10);
   assert.ok(parsed.payload.invalid.every((row) => row.reason && row.collection));
 
   // The rejection reasons are human-readable, not stack traces.
@@ -344,7 +343,7 @@ test('identical records are duplicates; same id with different content is a conf
 
 /* ============ 7. merge behaviour with existing data ============ */
 
-test('merge adds new records and leaves unrelated existing data alone', async () => {
+test('merge adds new records and leaves unrelated existing data (including legacy goals) alone', async () => {
   const existing = {
     ...EMPTY,
     tasks: [makeTask({ id: 't-keep' }), makeTask({ id: 't-both', title: 'Old title' })],
@@ -365,7 +364,7 @@ test('merge adds new records and leaves unrelated existing data alone', async ()
   assert.equal(stored.tasks.filter((t) => t.id === 't-both').length, 1, 'conflicting id appears once');
   assert.equal(stored.tasks.find((t) => t.id === 't-both').title, 'Old title', 'existing record kept');
   assert.equal(stored.tasks.find((t) => t.id === 't-new').title, 'Write the quarterly report');
-  assert.equal(stored.goals.length, 1, 'untouched collection preserved');
+  assert.equal(stored.goals.length, 1, 'existing legacy goals in IDB left untouched');
   assert.equal(stored.goals[0].id, 'g-keep');
 });
 
@@ -382,25 +381,25 @@ test('merge with useImported overwrites only the conflicting record', async () =
   assert.equal(adapter.raw().tasks[0].title, 'New title');
 });
 
-test('replace swaps the whole dataset and reports what it removed', async () => {
+test('replace swaps the active dataset without destructively wiping legacy stored goals', async () => {
   const existing = {
     ...EMPTY,
     tasks: [makeTask({ id: 't-gone' })],
-    goals: [makeGoal({ id: 'g-gone' })],
+    goals: [makeGoal({ id: 'g-keep-legacy' })],
   };
   const text = exportFile({ tasks: [makeTask({ id: 't-new' })] });
 
   const { plan } = await runMerge(text, existing, { strategy: 'replace' });
-  assert.equal(plan.totals.removed, 2, 'one task and one goal disappear');
+  assert.equal(plan.totals.removed, 1, 'one task disappears');
   assert.match(describePlan(plan), /Replace all data/);
 
   const adapter = fakeAdapter(existing);
   const result = await commitPlan(plan, adapter);
 
-  assert.equal(result.counts.removed, 2);
+  assert.equal(result.counts.removed, 1);
   const stored = adapter.raw();
   assert.deepEqual(stored.tasks.map((t) => t.id), ['t-new']);
-  assert.deepEqual(stored.goals, [], 'goals replaced by the (empty) file section');
+  assert.equal(stored.goals.length, 1, 'legacy goal store preserved untouched');
 });
 
 test('replace carries over records that are identical to stored ones', () => {
@@ -479,7 +478,6 @@ test('failed persistence leaves no partial import behind', async () => {
 
   const stored = adapter.raw();
   assert.equal(stored.tasks.length, 1, 'no task was added');
-  assert.equal(stored.goals.length, 0, 'no goal was added');
   assert.equal(stored.sessions.length, 0, 'no session was added');
 });
 
@@ -500,7 +498,7 @@ test('re-importing the same file is a no-op', async () => {
   const afterFirst = structuredClone(adapter.raw());
 
   const planAgain = buildPlan(parseExportText(text).payload, await adapter.readAll());
-  assert.equal(planAgain.totals.identical, 4, 'every record matches what is stored');
+  assert.equal(planAgain.totals.identical, 3, 'every active record matches what is stored');
   assert.equal(planAgain.totals.add, 0);
   assert.equal(planAgain.totals.update, 0);
   assert.equal(planAgain.nothingToDo, true);
@@ -538,7 +536,6 @@ test('imported data survives a re-read (as after a page refresh)', async () => {
   // A "restart": a brand new read from the same backing store.
   const afterRestart = await fakeAdapter(adapter.raw()).readAll();
   assert.equal(afterRestart.tasks.length, 1);
-  assert.equal(afterRestart.goals.length, 1);
   assert.equal(afterRestart.tasks[0].id, 't-1');
   assert.equal(afterRestart.tasks[0].checklist[0].text, 'Outline');
 });
@@ -608,10 +605,14 @@ test('isTimeLabel accepts real clock values only', () => {
   assert.equal(isTimeLabel('09:00'), true);
   assert.equal(isTimeLabel('23:59'), true);
   assert.equal(isTimeLabel(''), true);
-  // These all used to pass (only the total against 1440 was checked).
+  assert.equal(isTimeLabel(null), true);
+  assert.equal(isTimeLabel(undefined), true);
+  // These all used to pass (only the total against 1440 was checked, or non-strings coerced).
   assert.equal(isTimeLabel('12:99'), false, 'minutes >= 60 rejected');
   assert.equal(isTimeLabel('24:00'), false, 'hour >= 24 rejected');
   assert.equal(isTimeLabel('9:05'), false, 'two-digit hours required by the export format');
+  assert.equal(isTimeLabel(0), false, 'numeric 0 is not coerced to empty time');
+  assert.equal(isTimeLabel(false), false, 'boolean false is not coerced to empty time');
 });
 
 test('a task with impossible time labels is rejected, not coerced', () => {
@@ -627,14 +628,7 @@ test('a task with impossible time labels is rejected, not coerced', () => {
   assert.equal(valid.ok, true);
 });
 
-test('string "false" is not read as done, in goals or checklists', () => {
-  const goal = normalizeGoal(makeGoal({ done: 'false' }));
-  assert.equal(goal.ok, true);
-  assert.equal(goal.record.done, false, 'the string "false" must not mean done');
-
-  const goalTrue = normalizeGoal(makeGoal({ done: true }));
-  assert.equal(goalTrue.record.done, true);
-
+test('string "false" is not read as done in checklists', () => {
   const task = normalizeTask(makeTask({
     checklist: [
       { id: 'c-1', text: 'unchecked', done: 'false' },
@@ -644,14 +638,6 @@ test('string "false" is not read as done, in goals or checklists', () => {
   assert.equal(task.ok, true);
   assert.equal(task.record.checklist[0].done, false);
   assert.equal(task.record.checklist[1].done, true);
-});
-
-test('negative goal targets/current values are clamped to zero', () => {
-  const goal = normalizeGoal(makeGoal({ target: -5, current: -3, progress: -20 }));
-  assert.equal(goal.ok, true);
-  assert.equal(goal.record.target, 0);
-  assert.equal(goal.record.current, 0);
-  assert.equal(goal.record.progress, 0);
 });
 
 test('sub-minute sessions are stored as a whole minute, never 0', () => {
@@ -696,7 +682,6 @@ test('replace-mode commit actually deletes records absent from the file', async 
   assert.equal(result.committed, true);
   assert.deepEqual(adapter.raw().tasks.map((t) => t.id), ['t-keep']);
   assert.deepEqual(adapter.raw().sessions, [], 'sessions absent from the file are deleted');
-  assert.deepEqual(adapter.raw().goals, []);
 });
 
 /* ============ ChatGPT data exchange (enhancement) ============ */
@@ -814,4 +799,58 @@ test('invalid records in a plan file are rejected before any write', async () =>
   const result = await commitPlan(plan, adapter);
   assert.equal(result.counts.added, 1, 'one record written, exactly as previewed');
   assert.equal(adapter.raw().tasks[0].id, 't-good');
+});
+
+
+test('P2-3: legacy backups containing malformed or historical goals import active records cleanly without crashing', async () => {
+  const legacyText = exportFile({
+    tasks: [makeTask({ id: 't-legacy' })],
+    sessions: [makeSession({ id: 's-legacy' })],
+    blocks: [makeBlock({ id: 'b-legacy', linkedTaskId: 't-legacy' })],
+    goals: [{ id: 'g-weird', progress: 'invalid', badField: { nested: true } }, 'not-even-an-object'],
+  });
+  const existing = { tasks: [], sessions: [], blocks: [], goals: [makeGoal({ id: 'g-idb' })] };
+  const parsed = parseExportText(legacyText);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.payload.counts, { tasks: 1, sessions: 1, blocks: 1 });
+  assert.ok(parsed.payload.notes.some((n) => /2 legacy goal records/i.test(n)));
+
+  const adapter = fakeAdapter(existing);
+  const res = await commitPlan(buildPlan(parsed.payload, await adapter.readAll()), adapter);
+  assert.equal(res.committed, true);
+  assert.equal(adapter.raw().tasks.length, 1);
+  assert.equal(adapter.raw().sessions.length, 1);
+  assert.equal(adapter.raw().blocks.length, 1);
+  assert.equal(adapter.raw().goals.length, 1, 'stored legacy goal records are not erased');
+});
+
+
+test('P2-1 / P2-4: export/import preserves block descriptions and session task/block links while detaching missing links', async () => {
+  const t1 = makeTask({ id: 't-link' });
+  const b1 = makeBlock({ id: 'b-link', description: 'Focus sprint notes', linkedTaskId: 't-link' });
+  const sLinked = makeSession({ id: 's-link', taskId: 't-link', taskTitle: 'Write the quarterly report', blockId: 'b-link' });
+  const sDangling = makeSession({ id: 's-orphan', taskId: 'missing-task', taskTitle: 'Removed task', blockId: 'missing-block' });
+
+  const text = exportFile({
+    tasks: [t1],
+    blocks: [b1],
+    sessions: [sLinked, sDangling],
+  });
+  const parsed = parseExportText(text);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.payload.records.blocks[0].description, 'Focus sprint notes');
+  assert.equal(parsed.payload.records.sessions[0].taskId, 't-link');
+  assert.equal(parsed.payload.records.sessions[0].blockId, 'b-link');
+
+  const adapter = fakeAdapter();
+  const res = await commitPlan(buildPlan(parsed.payload, EMPTY), adapter);
+  assert.equal(res.committed, true);
+  const stored = adapter.raw();
+  const savedLinked = stored.sessions.find((s) => s.id === 's-link');
+  const savedOrphan = stored.sessions.find((s) => s.id === 's-orphan');
+  assert.equal(savedLinked.taskId, 't-link');
+  assert.equal(savedLinked.blockId, 'b-link');
+  assert.equal(savedOrphan.taskId, undefined, 'dangling session taskId detached safely');
+  assert.equal(savedOrphan.blockId, undefined, 'dangling session blockId detached safely');
+  assert.equal(savedOrphan.taskTitle, 'Removed task', 'historical session task title snapshot kept');
 });

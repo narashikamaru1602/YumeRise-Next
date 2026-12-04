@@ -12,6 +12,7 @@
 
 const DB_NAME = 'yumerise-next';
 const DB_VERSION = 1;
+const DEFAULT_BLOCKED_TIMEOUT_MS = 8000;
 
 export const STORES = Object.freeze({
   tasks: 'tasks',
@@ -22,12 +23,64 @@ export const STORES = Object.freeze({
 });
 
 let dbPromise = null;
+let blockedTimeoutMs = DEFAULT_BLOCKED_TIMEOUT_MS;
+
+/** Configure database behavior (primarily for deterministic testing). */
+export function configureDb(opts = {}) {
+  if (typeof opts.blockedTimeoutMs === 'number' && opts.blockedTimeoutMs > 0) {
+    blockedTimeoutMs = opts.blockedTimeoutMs;
+  }
+}
+
+/** Close any cached connection and reset the singleton promise. */
+export async function closeDb() {
+  const pending = dbPromise;
+  dbPromise = null;
+  if (!pending) return;
+  try {
+    const db = await pending;
+    db?.close?.();
+  } catch {
+    /* ignore failed open */
+  }
+}
+
+function isClosedConnectionError(err) {
+  return Boolean(err && (err.name === 'InvalidStateError' || /closing|closed/i.test(String(err.message || ''))));
+}
 
 function open() {
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  let settled = false;
+  let currentPromise = null;
+  currentPromise = new Promise((resolve, reject) => {
+    let blockedTimer = null;
+
+    const clearTimer = () => {
+      if (blockedTimer != null) {
+        clearTimeout(blockedTimer);
+        blockedTimer = null;
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimer();
+      if (currentPromise && dbPromise === currentPromise) dbPromise = null;
+      reject(err);
+    };
+
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      fail(err);
+      return;
+    }
+
     req.onupgradeneeded = () => {
+      clearTimer();
       const db = req.result;
       if (!db.objectStoreNames.contains(STORES.tasks)) {
         const tasks = db.createObjectStore(STORES.tasks, { keyPath: 'id' });
@@ -50,14 +103,78 @@ function open() {
         db.createObjectStore(STORES.settings, { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+
+    // onblocked is NOT immediately fatal: once the blocking tab closes,
+    // onupgradeneeded/onsuccess still fires on this same request. Wait up to
+    // blockedTimeoutMs before failing recoverably.
+    req.onblocked = () => {
+      if (settled || blockedTimer != null) return;
+      console.warn('IndexedDB open is blocked by another open connection; waiting…');
+      blockedTimer = setTimeout(() => {
+        fail(new Error('IndexedDB is blocked by another open tab or window. Close other tabs and try again.'));
+      }, blockedTimeoutMs);
+    };
+
+    req.onsuccess = () => {
+      clearTimer();
+      const db = req.result;
+      if (settled) {
+        // The request succeeded after the blocked timeout already rejected.
+        // Close the stale handle so it does not leak or block future opens.
+        try { db.close(); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
+
+      // Release handle cleanly when another tab upgrades, and clear cache on
+      // unexpected browser-initiated closure so subsequent operations reopen.
+      db.onversionchange = () => {
+        try { db.close(); } catch { /* ignore */ }
+        if (dbPromise === currentPromise) dbPromise = null;
+      };
+      db.onclose = () => {
+        if (dbPromise === currentPromise) dbPromise = null;
+      };
+
+      resolve(db);
+    };
+
+    req.onerror = () => {
+      fail(req.error || new Error('IndexedDB open failed'));
+    };
   });
-  return dbPromise;
+
+  if (!settled) dbPromise = currentPromise;
+  return currentPromise;
+}
+
+function unwrapRequestResult(result) {
+  if (result && typeof result === 'object' && 'result' in result) {
+    return result.result;
+  }
+  return result;
+}
+
+/** Run `fn(db)` with automatic single-retry recovery if the connection closed unexpectedly. */
+async function withDb(fn) {
+  const usedPromise = open();
+  const db = await usedPromise;
+  try {
+    return await fn(db);
+  } catch (err) {
+    if (isClosedConnectionError(err)) {
+      // Only clear cache if this call failed on the current cached promise so
+      // concurrent callers recover via one shared reopen attempt.
+      if (dbPromise === usedPromise) dbPromise = null;
+      const freshDb = await open();
+      return fn(freshDb);
+    }
+    throw err;
+  }
 }
 
 function tx(storeName, mode, fn) {
-  return open().then(
+  return withDb(
     (db) =>
       new Promise((resolve, reject) => {
         const transaction = db.transaction(storeName, mode);
@@ -66,12 +183,43 @@ function tx(storeName, mode, fn) {
         try {
           result = fn(store);
         } catch (err) {
+          try { transaction.abort(); } catch { /* ignore */ }
           reject(err);
           return;
         }
-        transaction.oncomplete = () => resolve(result?.result ?? result);
+        transaction.oncomplete = () => resolve(unwrapRequestResult(result));
         transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed'));
         transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted'));
+      })
+  );
+}
+
+/** Run a readwrite or readonly operation across multiple stores in ONE transaction. */
+export function txStores(storeNames, mode, fn) {
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const transaction = db.transaction(storeNames, mode);
+        const stores = Object.fromEntries(storeNames.map((name) => [name, transaction.objectStore(name)]));
+        let failed = null;
+        const abort = (err) => {
+          if (!failed) {
+            failed = err instanceof Error ? err : new Error(String(err || 'IndexedDB transaction aborted'));
+          }
+          try { transaction.abort(); } catch { /* ignore */ }
+        };
+        let result;
+        try {
+          result = fn(stores, transaction, abort);
+        } catch (err) {
+          failed = err;
+          try { transaction.abort(); } catch { /* ignore */ }
+          reject(err);
+          return;
+        }
+        transaction.oncomplete = () => resolve(unwrapRequestResult(result));
+        transaction.onerror = () => reject(failed || transaction.error || new Error('IndexedDB transaction failed'));
+        transaction.onabort = () => reject(failed || transaction.error || new Error('IndexedDB transaction aborted'));
       })
   );
 }
@@ -83,16 +231,18 @@ function reqToPromise(request) {
   });
 }
 
-export async function getAll(storeName) {
-  const db = await open();
-  const txr = db.transaction(storeName, 'readonly');
-  return reqToPromise(txr.objectStore(storeName).getAll());
+export function getAll(storeName) {
+  return withDb((db) => {
+    const txr = db.transaction(storeName, 'readonly');
+    return reqToPromise(txr.objectStore(storeName).getAll());
+  });
 }
 
-export async function get(storeName, key) {
-  const db = await open();
-  const txr = db.transaction(storeName, 'readonly');
-  return reqToPromise(txr.objectStore(storeName).get(key));
+export function get(storeName, key) {
+  return withDb((db) => {
+    const txr = db.transaction(storeName, 'readonly');
+    return reqToPromise(txr.objectStore(storeName).get(key));
+  });
 }
 
 export function put(storeName, value) {
@@ -103,28 +253,34 @@ export function del(storeName, key) {
   return tx(storeName, 'readwrite', (store) => store.delete(key));
 }
 
-export async function clear(storeName) {
-  const db = await open();
-  const txr = db.transaction(storeName, 'readwrite');
-  const request = txr.objectStore(storeName).clear();
-  // Errors propagate: callers (e.g. "Delete all data") must be able to tell a
-  // real clear from a silent partial failure.
-  return reqToPromise(request);
+export function clear(storeName) {
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const txr = db.transaction(storeName, 'readwrite');
+        txr.objectStore(storeName).clear();
+        txr.oncomplete = () => resolve();
+        txr.onerror = () => reject(txr.error || new Error('IndexedDB clear failed'));
+        txr.onabort = () => reject(txr.error || new Error('IndexedDB clear aborted'));
+      })
+  );
 }
 
 /**
  * Clear several stores in ONE transaction: "delete all data" is either fully
  * applied or nothing changes (never half-deleted).
  */
-export async function clearAll(storeNames) {
-  const db = await open();
-  const txr = db.transaction(storeNames, 'readwrite');
-  for (const name of storeNames) txr.objectStore(name).clear();
-  return new Promise((resolve, reject) => {
-    txr.oncomplete = () => resolve();
-    txr.onerror = () => reject(txr.error || new Error('clear all failed'));
-    txr.onabort = () => reject(txr.error || new Error('clear all aborted'));
-  });
+export function clearAll(storeNames) {
+  return withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const txr = db.transaction(storeNames, 'readwrite');
+        for (const name of storeNames) txr.objectStore(name).clear();
+        txr.oncomplete = () => resolve();
+        txr.onerror = () => reject(txr.error || new Error('clear all failed'));
+        txr.onabort = () => reject(txr.error || new Error('clear all aborted'));
+      })
+  );
 }
 
 /**
@@ -155,31 +311,33 @@ export async function atomicWrite(byStore, { replaceStores = [] } = {}) {
       throw new Error(`Unknown store: ${name}`);
     }
   }
-  const db = await open();
-  await new Promise((resolve, reject) => {
-    let transaction;
-    try {
-      transaction = db.transaction(storeNames, 'readwrite');
-    } catch (err) {
-      reject(err || new Error('Could not start write transaction'));
-      return;
-    }
-    let failed = null;
-    try {
-      for (const name of storeNames) {
-        const store = transaction.objectStore(name);
-        if (replaceStores.includes(name)) store.clear();
-        for (const value of byStore[name] || []) store.put(value);
-      }
-    } catch (err) {
-      failed = err;
-      try { transaction.abort(); } catch { /* already aborting */ }
-      return;
-    }
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error || new Error('Write transaction failed'));
-    transaction.onabort = () => reject(failed || transaction.error || new Error('Write transaction aborted'));
-  });
+  await withDb(
+    (db) =>
+      new Promise((resolve, reject) => {
+        let transaction;
+        try {
+          transaction = db.transaction(storeNames, 'readwrite');
+        } catch (err) {
+          reject(err || new Error('Could not start write transaction'));
+          return;
+        }
+        let failed = null;
+        try {
+          for (const name of storeNames) {
+            const store = transaction.objectStore(name);
+            if (replaceStores.includes(name)) store.clear();
+            for (const value of byStore[name] || []) store.put(value);
+          }
+        } catch (err) {
+          failed = err;
+          try { transaction.abort(); } catch { /* already aborting */ }
+          return;
+        }
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error || new Error('Write transaction failed'));
+        transaction.onabort = () => reject(failed || transaction.error || new Error('Write transaction aborted'));
+      })
+  );
 }
 
 /** Settings helpers (key/value, JSON-encoded). */

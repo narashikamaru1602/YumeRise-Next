@@ -8,7 +8,7 @@
  * partial import path.
  */
 
-const COLLECTIONS = ['tasks', 'goals', 'sessions', 'blocks'];
+const COLLECTIONS = ['tasks', 'sessions', 'blocks'];
 
 /**
  * @param {object} plan - result of buildPlan()

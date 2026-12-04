@@ -73,9 +73,10 @@ export function statCard({ label, value, small, meta, progress, tone }) {
 
 const PRIORITY_TONE = { High: 'rose', Medium: 'amber', Low: '' };
 
-export function taskItem(task, { onToggle, onOpen, showDate = true } = {}) {
+export function taskItem(task, { onToggle, onOpen, onToggleChecklist, focusStats, showDate = true } = {}) {
   const done = task.status === 'done';
-  const checklistDone = task.checklist.filter((c) => c.done).length;
+  const checklist = Array.isArray(task.checklist) ? task.checklist : [];
+  const checklistDone = checklist.filter((c) => c.done).length;
 
   const check = h(
     'button',
@@ -103,9 +104,54 @@ export function taskItem(task, { onToggle, onOpen, showDate = true } = {}) {
   if (task.priority && task.priority !== 'Medium') {
     meta.push(h('span', { class: `chip ${PRIORITY_TONE[task.priority] || ''}` }, task.priority));
   }
-  if (task.checklist.length) {
-    meta.push(h('span', { class: 'chip' }, `${checklistDone}/${task.checklist.length}`));
+  if (checklist.length) {
+    meta.push(
+      h(
+        'span',
+        { class: `chip ${checklistDone === checklist.length ? 'emerald' : ''}`.trim() },
+        `${checklistDone}/${checklist.length}`
+      )
+    );
   }
+  if (focusStats && focusStats.minutes > 0) {
+    meta.push(
+      h(
+        'span',
+        { class: 'chip accent' },
+        `${formatDuration(focusStats.minutes)}${focusStats.count > 1 ? ` · ${focusStats.count}×` : ''}`
+      )
+    );
+  }
+
+  const checklistNodes =
+    checklist.length && typeof onToggleChecklist === 'function'
+      ? h(
+          'ul',
+          { class: 'task-checklist', role: 'list', 'aria-label': `Checklist for ${task.title}` },
+          ...checklist.map((item) =>
+            h(
+              'li',
+              { class: `task-check-item ${item.done ? 'done' : ''}`.trim() },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'task-subcheck',
+                  role: 'checkbox',
+                  'aria-checked': String(Boolean(item.done)),
+                  'aria-label': `Mark “${item.text}” ${item.done ? 'incomplete' : 'complete'}`,
+                  onClick: (event) => {
+                    event.stopPropagation();
+                    onToggleChecklist(item, !item.done);
+                  },
+                },
+                h('span', { class: 'subbox' }, icon('check')),
+                h('span', { class: 'subtext' }, item.text)
+              )
+            )
+          )
+        )
+      : null;
 
   return h(
     'li',
@@ -117,7 +163,8 @@ export function taskItem(task, { onToggle, onOpen, showDate = true } = {}) {
       onOpen
         ? h('button', { class: 'task-title as-button', onClick: onOpen }, task.title)
         : h('p', { class: 'task-title' }, task.title),
-      meta.length ? h('div', { class: 'task-meta' }, meta) : null
+      meta.length ? h('div', { class: 'task-meta' }, meta) : null,
+      checklistNodes
     ),
     onOpen
       ? h(
@@ -126,52 +173,6 @@ export function taskItem(task, { onToggle, onOpen, showDate = true } = {}) {
           icon('chevronRight')
         )
       : null
-  );
-}
-
-/* ---------------- Goal item ---------------- */
-
-const GOAL_TONES = ['', 'emerald', 'blue', 'amber'];
-const GOAL_ICON = { active: 'target', long: 'flag' };
-
-export function goalItem(goal, { onProgress, toneIndex = 0 } = {}) {
-  const progress = Math.round(goal.progress);
-  return h(
-    'div',
-    { class: 'goal-item' },
-    h('div', { class: `goal-icon ${GOAL_TONES[toneIndex % GOAL_TONES.length]}` }, icon(GOAL_ICON[goal.kind] || 'target')),
-    h(
-      'div',
-      { class: 'goal-body' },
-      h('p', { class: 'goal-title' }, goal.title),
-      h(
-        'p',
-        { class: 'goal-sub' },
-        goal.target
-          ? `${goal.current} of ${goal.target}${goal.unit ? ` ${goal.unit}` : ''}`
-          : goal.note || (goal.kind === 'long' ? 'Long-term goal' : 'Active goal')
-      ),
-      h(
-        'div',
-        { class: 'goal-progress' },
-        h(
-          'div',
-          {
-            class: 'progress',
-            role: 'progressbar',
-            'aria-valuenow': String(progress),
-            'aria-valuemin': '0',
-            'aria-valuemax': '100',
-            'aria-label': `${goal.title} progress`,
-          },
-          h('span', { style: { width: `${progress}%` } })
-        ),
-        h('span', { class: 'pct' }, `${progress}%`),
-        onProgress
-          ? h('button', { class: 'icon-btn bare', 'aria-label': `Update progress for “${goal.title}”`, onClick: onProgress }, icon('edit'))
-          : null
-      )
-    )
   );
 }
 
@@ -206,13 +207,18 @@ export function pageHead({ title, sub, actions }) {
 
 /* ---------------- Focus timer panel ---------------- */
 
-export function focusPanel(timerState, { onStart, onPause, onReset, compact = false } = {}) {
+export function focusPanel(timerState, { onStart, onPause, onReset, onRetrySave, compact = false } = {}) {
   const running = timerState.running;
+  const canRetrySave = Boolean(timerState.finished && timerState.saveError && typeof onRetrySave === 'function');
+  const taskTitle = typeof timerState.taskTitle === 'string' ? timerState.taskTitle.trim() : '';
   return h(
     'section',
     { class: 'focus-card', 'aria-labelledby': 'focus-heading' },
     h('h2', { id: 'focus-heading', class: 'sr-only' }, 'Focus timer'),
     h('p', { class: 'tagline' }, running ? 'Stay with it. One thing at a time.' : 'Start a focused work session'),
+    taskTitle
+      ? h('p', { class: 'chip accent focus-task-chip', style: { marginTop: 'var(--space-2)' } }, icon('tasks'), taskTitle)
+      : null,
     h(
       'div',
       { class: 'focus-timer', style: { '--pct': String(Math.round(timerState.progress)) } },
@@ -234,14 +240,29 @@ export function focusPanel(timerState, { onStart, onPause, onReset, compact = fa
             icon('play'),
             timerState.finished ? 'Session complete' : timerState.remainingSec < timerState.durationMin * 60 ? 'Resume' : 'Start focus'
           ),
+      canRetrySave
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-secondary btn-retry-save',
+              disabled: Boolean(timerState.persisting),
+              onClick: onRetrySave,
+            },
+            timerState.persisting ? 'Saving…' : 'Retry save'
+          )
+        : null,
       compact ? null : h('button', { class: 'btn btn-ghost', onClick: onReset }, icon('reset'), 'Reset')
-    )
+    ),
+    canRetrySave
+      ? h('p', { role: 'alert', style: { marginTop: 'var(--space-2)', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' } }, timerState.saveError)
+      : null
   );
 }
 
 /* ---------------- Session row ---------------- */
 
-export function sessionRow(session) {
+export function sessionRow(session, { taskById, blockById } = {}) {
   const date = new Date(session.startedAt);
   // A malformed timestamp degrades to an honest placeholder instead of
   // rendering browser text like "Invalid Date".
@@ -250,6 +271,14 @@ export function sessionRow(session) {
     : date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) +
       ' · ' +
       date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const liveTask = session.taskId && taskById ? taskById.get(session.taskId) || null : null;
+  const liveBlock = session.blockId && blockById ? blockById.get(session.blockId) || null : null;
+  const title = liveTask?.title || session.taskTitle || liveBlock?.title || session.note || 'Focus session';
+  const details = [when];
+  if (liveTask) details.push('Task');
+  else if (session.taskTitle && !session.taskId) details.push('Task removed');
+  if (liveBlock) details.push('Plan block');
+  if (session.note && session.note !== title) details.push(session.note);
   // `div`, not `li`: the caller places this row inside its own list item.
   return h(
     'div',
@@ -258,8 +287,8 @@ export function sessionRow(session) {
     h(
       'div',
       { class: 'session-main' },
-      h('p', { class: 'session-title' }, session.note || 'Focus session'),
-      h('p', { class: 'session-sub' }, when)
+      h('p', { class: 'session-title' }, title),
+      h('p', { class: 'session-sub' }, details.join(' · '))
     ),
     h('span', { class: 'session-dur' }, formatDuration(session.minutes))
   );

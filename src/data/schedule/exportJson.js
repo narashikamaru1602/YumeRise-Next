@@ -16,15 +16,14 @@ export function buildScheduleExport(schedule) {
     kind: 'chatgpt-plan',
     exportedAt: new Date().toISOString(),
     tasks: schedule.tasks || [],
-    goals: [],
     sessions: [],
     blocks: schedule.blocks || [],
     guide: {
       about: 'YumeRise Next daily schedule export. Import via Settings → Import data (merge) to add these tasks and plan blocks without removing existing records.',
       date: schedule.date,
       tasks: 'id, title, description, date, startTime, endTime, priority, status, checklist, createdAt, updatedAt',
-      blocks: 'id, title, date, startTime, endTime, linkedTaskId, createdAt, updatedAt',
-      excluded: 'Goals and focus sessions are intentionally empty in a daily-schedule export.',
+      blocks: 'id, title, description, date, startTime, endTime, linkedTaskId, createdAt, updatedAt',
+      excluded: 'Focus sessions are intentionally omitted in a daily-schedule export.',
     },
   };
 }

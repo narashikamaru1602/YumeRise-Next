@@ -22,7 +22,6 @@ import { initNative } from './native/bridge.js';
 import { homeView } from './views/home.js';
 import { tasksView } from './views/tasks.js';
 import { focusView } from './views/focus.js';
-import { goalsView } from './views/goals.js';
 import { planView } from './views/plan.js';
 import { progressView } from './views/progress.js';
 import { settingsView } from './views/settings.js';
@@ -34,14 +33,11 @@ const PRIMARY = [
   { key: 'tasks', label: 'My Tasks', shortLabel: 'Tasks', iconName: 'tasks' },
   { key: 'plan', label: 'Plan', shortLabel: 'Plan', iconName: 'plan' },
   { key: 'focus', label: 'Focus', shortLabel: 'Focus', iconName: 'focus' },
-  { key: 'goals', label: 'Goals', shortLabel: 'Goals', iconName: 'goals' },
   { key: 'progress', label: 'Progress', shortLabel: 'Stats', iconName: 'progress' },
 ];
 
-// Bottom nav keeps the 5 most-used destinations; Progress lives in More/sidebar.
-const BOTTOM = [
-  PRIMARY[0], PRIMARY[1], PRIMARY[2], PRIMARY[3], PRIMARY[4],
-];
+// Bottom nav mirrors the 5 primary destinations cleanly without Goals.
+const BOTTOM = PRIMARY;
 
 /* ---------------- Theme button ---------------- */
 
@@ -196,7 +192,6 @@ async function boot() {
   route('tasks', tasksView);
   route('plan', planView);
   route('focus', focusView);
-  route('goals', goalsView);
   route('progress', progressView);
   route('settings', settingsView);
 

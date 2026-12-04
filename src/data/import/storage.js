@@ -8,17 +8,16 @@
 
 import { STORES, getAll, atomicWrite } from '../../core/db.js';
 
-export const COLLECTIONS = ['tasks', 'goals', 'sessions', 'blocks'];
+export const COLLECTIONS = ['tasks', 'sessions', 'blocks'];
 
 /** Current contents of every collection that an import can touch. */
 export async function readAll() {
-  const [tasks, goals, sessions, blocks] = await Promise.all([
+  const [tasks, sessions, blocks] = await Promise.all([
     getAll(STORES.tasks),
-    getAll(STORES.goals),
     getAll(STORES.sessions),
     getAll(STORES.blocks),
   ]);
-  return { tasks, goals, sessions, blocks };
+  return { tasks, sessions, blocks };
 }
 
 /**

@@ -15,12 +15,16 @@
 import {
   addDaysLabel,
   dayIndex,
+  isValidDateLabel,
   labelToDate,
+  localDayOf,
   startOfWeek,
   timeToMinutes,
   todayLabel,
   weekLabels,
 } from '../core/utils.js';
+
+export { localDayOf };
 
 export const RANGES = Object.freeze([
   { key: 'week', label: 'Week' },
@@ -51,28 +55,18 @@ export function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
 }
 
-/**
- * Defensive coercion for a stored goal's progress value.
- *
- * The repository coerces on write and the import schema validates, so a
- * non-numeric progress can only appear via hand-edited/external data — but a
- * single 'abc'/null must not become NaN inside Math.round() and propagate into
- * averages, comparisons and the Progress page as 'NaN%'. Non-finite input is
- * treated as 0 (not started).
- */
-export function goalProgress(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? clamp(Math.round(n), 0, 100) : 0;
-}
-
-/** Local 'YYYY-MM-DD' for an ISO timestamp (timezone-correct day bucketing). */
-export function localDayOf(iso) {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? null : todayLabel(d);
+/** Exact inclusive calendar-day count between two 'YYYY-MM-DD' labels in O(1). */
+export function dayCount(start, end) {
+  if (!start || !end || start > end) return 0;
+  const [y1, m1, d1] = start.split('-').map(Number);
+  const [y2, m2, d2] = end.split('-').map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000) + 1;
 }
 
 /** Minutes since local midnight for an ISO timestamp. */
 export function localMinutesOf(iso) {
+  if (typeof iso !== 'string' || !iso.trim()) return null;
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d.getHours() * 60 + d.getMinutes();
 }
@@ -157,10 +151,8 @@ export function resolveRange(key, offset = 0, today = todayLabel(), dataStart = 
     };
   }
 
-  // All time: bounded by the earliest stored record (or the last year).
-  const floor = addDaysLabel(today, -365);
-  let start = dataStart && dataStart < today ? dataStart : floor;
-  if (start < floor) start = floor;
+  // All time: bounded by the earliest stored record (never arbitrarily capped).
+  const start = dataStart && isValidDateLabel(dataStart) && dataStart <= today ? dataStart : today;
   return {
     key, start, end: today, fullEnd: today,
     prevStart: null, prevEnd: null,
@@ -188,8 +180,12 @@ export function rangeLabel(start, end) {
 
 export function dayList(start, end) {
   const out = [];
+  if (!isValidDateLabel(start) || !isValidDateLabel(end)) {
+    return out;
+  }
   let label = start;
-  // Hard stop at 400 days: nothing in this app should ever iterate further.
+  // Guard against runaway allocations for multi-decade day-by-day lists;
+  // full-history aggregation uses dayCount() + map indexing instead.
   while (label <= end && out.length < 400) {
     out.push(label);
     label = addDaysLabel(label, 1);
@@ -204,9 +200,8 @@ export function dayList(start, end) {
  * month-> calendar-month buckets
  */
 export function makeBuckets(start, end, granularity) {
-  const days = dayList(start, end);
   if (granularity === 'day') {
-    return days.map((d) => ({
+    return dayList(start, end).map((d) => ({
       start: d, end: d,
       label: String(labelToDate(d).getDate()),
       full: dayShort(d),
@@ -262,7 +257,7 @@ export function granularityFor(spanDays) {
 /**
  * Build every statistic the Progress page renders.
  *
- * @param {{tasks:Array, sessions:Array, goals:Array, blocks:Array}} data
+ * @param {{tasks:Array, sessions:Array, blocks:Array}} data
  * @param {object} range - result of resolveRange()
  * @param {{today?: string}} [opts]
  */
@@ -270,24 +265,27 @@ export function buildAnalytics(data, range, opts = {}) {
   const today = opts.today || todayLabel();
   const tasks = Array.isArray(data.tasks) ? data.tasks : [];
   const sessions = Array.isArray(data.sessions) ? data.sessions : [];
-  const goals = Array.isArray(data.goals) ? data.goals : [];
   const blocks = Array.isArray(data.blocks) ? data.blocks : [];
 
-  /* ---- earliest data point (for "no data yet" honesty in the calendar) ---- */
+  /* ---- earliest data point (for "no data yet" honesty and full-history All time) ---- */
   let dataStart = null;
-  for (const rec of [...tasks, ...goals, ...blocks]) {
-    const c = String(rec.createdAt || '').slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(c) && (!dataStart || c < dataStart)) dataStart = c;
+  const noteStart = (label) => {
+    if (isValidDateLabel(label) && (!dataStart || label < dataStart)) {
+      dataStart = label;
+    }
+  };
+  for (const rec of [...tasks, ...blocks]) {
+    noteStart(rec?.date);
+    noteStart(localDayOf(rec?.createdAt));
   }
   for (const s of sessions) {
-    const d = localDayOf(s.startedAt);
-    if (d && (!dataStart || d < dataStart)) dataStart = d;
+    noteStart(localDayOf(s?.startedAt));
   }
 
   /* ---- bucket granularity for the selected span ---- */
   let granularity = range.granularity;
   if (range.allTime || !granularity) {
-    granularity = granularityFor(dayList(range.start, range.end).length);
+    granularity = granularityFor(dayCount(range.start, range.end));
   }
 
   const buckets = makeBuckets(range.start, range.end, granularity);
@@ -296,7 +294,7 @@ export function buildAnalytics(data, range, opts = {}) {
     : [];
 
   /* ---- task/session records indexed by day ---- */
-  const inSpan = (label, start, end) => label && label >= start && label <= end;
+  const inSpan = (label, start, end) => isValidDateLabel(label) && label >= start && label <= end;
 
   const taskDay = new Map(); // day -> {due, done}
   for (const t of tasks) {
@@ -344,21 +342,44 @@ export function buildAnalytics(data, range, opts = {}) {
     taskScheduledDay.set(t.date, (taskScheduledDay.get(t.date) || 0) + span);
   }
 
-  /* ---- per-bucket series for the selected and previous periods ---- */
-  const fillSeries = (bucketList, taskMap, sessMap, planBlockMap, planTaskMap) =>
-    bucketList.map((b) => {
-      let due = 0;
-      let done = 0;
-      let focus = 0;
-      let planned = 0;
-      for (const day of dayList(b.start, b.end)) {
-        const t = taskMap.get(day);
-        if (t) { due += t.due; done += t.done; }
-        focus += sessMap.get(day) || 0;
-        planned += (planBlockMap.get(day) || 0) + (planTaskMap.get(day) || 0);
+  /* ---- per-bucket series in O(B + activeDays) without day-by-day truncation ---- */
+  const bucketIndexFor = (bucketList, day) => {
+    let lo = 0;
+    let hi = bucketList.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const b = bucketList[mid];
+      if (day < b.start) hi = mid - 1;
+      else if (day > b.end) lo = mid + 1;
+      else return mid;
+    }
+    return -1;
+  };
+
+  const fillSeries = (bucketList, taskMap, sessMap, planBlockMap, planTaskMap) => {
+    const out = bucketList.map((b) => ({ ...b, due: 0, done: 0, focus: 0, planned: 0 }));
+    if (!out.length) return out;
+    for (const [day, t] of taskMap) {
+      const idx = bucketIndexFor(out, day);
+      if (idx >= 0) {
+        out[idx].due += t.due;
+        out[idx].done += t.done;
       }
-      return { ...b, due, done, focus, planned };
-    });
+    }
+    for (const [day, min] of sessMap) {
+      const idx = bucketIndexFor(out, day);
+      if (idx >= 0) out[idx].focus += min;
+    }
+    for (const [day, min] of planBlockMap) {
+      const idx = bucketIndexFor(out, day);
+      if (idx >= 0) out[idx].planned += min;
+    }
+    for (const [day, min] of planTaskMap) {
+      const idx = bucketIndexFor(out, day);
+      if (idx >= 0) out[idx].planned += min;
+    }
+    return out;
+  };
 
   const series = fillSeries(buckets, taskDay, sessionDay, blockDay, taskScheduledDay);
 
@@ -401,28 +422,43 @@ export function buildAnalytics(data, range, opts = {}) {
     : [];
 
   /* ---- headline totals ---- */
-  const totalsFor = (s) => {
-    const days = s.length;
+  const totalsFor = (s, taskMap, sessMap, start, end) => {
+    const days = dayCount(start, end);
+    const bucketCount = s.length;
     const done = sum(s.map((b) => b.done));
     const due = sum(s.map((b) => b.due));
     const focus = sum(s.map((b) => b.focus));
     const planned = sum(s.map((b) => b.planned));
-    const activeDays = dayList(s.length ? s[0].start : range.start, s.length ? s[s.length - 1].end : range.end)
-      .filter((d) => (taskDay.get(d)?.done || 0) > 0 || (sessionDay.get(d) || 0) > 0).length;
+    const activeSet = new Set();
+    for (const [d, t] of taskMap) {
+      if (t.done > 0 && inSpan(d, start, end)) activeSet.add(d);
+    }
+    for (const [d, min] of sessMap) {
+      if (min > 0 && inSpan(d, start, end)) activeSet.add(d);
+    }
     return {
-      days, done, due, focus, planned,
+      days,
+      buckets: bucketCount,
+      done,
+      due,
+      focus,
+      planned,
       completion: pctOf(done, due),
       avgDone: days ? Math.round((done / days) * 10) / 10 : 0,
       avgFocus: days ? Math.round(focus / days) : 0,
-      activeDays,
+      avgDonePerBucket: bucketCount ? Math.round((done / bucketCount) * 10) / 10 : 0,
+      avgFocusPerBucket: bucketCount ? Math.round(focus / bucketCount) : 0,
+      activeDays: activeSet.size,
       sessions: 0,
     };
   };
 
-  const totals = totalsFor(series);
+  const totals = totalsFor(series, taskDay, sessionDay, range.start, range.end);
   totals.sessions = sessionsInRange.length;
   totals.avgSession = totals.sessions ? Math.round(totals.focus / totals.sessions) : 0;
-  const prev = range.prevStart && prevSeries.length ? totalsFor(prevSeries) : null;
+  const prev = range.prevStart && prevSeries.length
+    ? totalsFor(prevSeries, prevTaskDay, prevSessionDay, range.prevStart, range.prevEnd)
+    : null;
   if (prev) {
     prev.sessions = sessions.filter((s) => inSpan(localDayOf(s.startedAt), range.prevStart, range.prevEnd)).length;
     prev.avgSession = prev.sessions ? Math.round(prev.focus / prev.sessions) : 0;
@@ -432,7 +468,12 @@ export function buildAnalytics(data, range, opts = {}) {
     ? {
         done: { abs: totals.done - prev.done, pct: pctChange(totals.done, prev.done) },
         focus: { abs: totals.focus - prev.focus, pct: pctChange(totals.focus, prev.focus) },
-        completion: { abs: totals.completion - prev.completion, pct: null },
+        completion: {
+          abs: totals.completion != null && prev.completion != null
+            ? totals.completion - prev.completion
+            : null,
+          pct: null,
+        },
         avgDone: { abs: Math.round((totals.avgDone - prev.avgDone) * 10) / 10, pct: pctChange(totals.avgDone, prev.avgDone) },
         avgFocus: { abs: totals.avgFocus - prev.avgFocus, pct: pctChange(totals.avgFocus, prev.avgFocus) },
         activeDays: { abs: totals.activeDays - prev.activeDays, pct: null },
@@ -476,15 +517,45 @@ export function buildAnalytics(data, range, opts = {}) {
     return { name, due: list.length, done, open: list.length - done };
   });
 
-  /* ---- focus by priority via session <-> time-block overlap ---- */
+  /* ---- focus by priority via direct task/block link or time-block overlap (O(S + B)) ---- */
   const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const blockById = new Map(blocks.map((b) => [b.id, b]));
+  const blocksByDay = new Map();
+  for (const b of blocks) {
+    if (!inSpan(b.date, range.start, range.end)) continue;
+    const list = blocksByDay.get(b.date) || [];
+    list.push(b);
+    blocksByDay.set(b.date, list);
+  }
   const focusByPriority = new Map(PRIORITIES.map((p) => [p, 0]));
-  let focusUnlinked = 0; // session inside a block with no task link
-  let focusUnmatched = 0; // session inside no block at all
+  let focusUnlinked = 0; // session associated with an unlinked block
+  let focusUnmatched = 0; // session with no task or matching block
+  let hasDirectLink = false;
   for (const s of sessionsInRange) {
+    // Each session contributes s._minutes once even when linked to both task & block.
+    let task = s.taskId ? taskById.get(s.taskId) || null : null;
+    const directBlock = !task && s.blockId ? blockById.get(s.blockId) || null : null;
+    if (!task && directBlock?.linkedTaskId) {
+      task = taskById.get(directBlock.linkedTaskId) || null;
+    }
+    if (task) {
+      hasDirectLink = true;
+      if (focusByPriority.has(task.priority)) {
+        focusByPriority.set(task.priority, s._minutes + focusByPriority.get(task.priority));
+      } else {
+        focusUnlinked += s._minutes;
+      }
+      continue;
+    }
+    if (directBlock) {
+      hasDirectLink = true;
+      focusUnlinked += s._minutes;
+      continue;
+    }
+
     const startMin = localMinutesOf(s.startedAt);
     if (startMin == null) { focusUnmatched += s._minutes; continue; }
-    const dayBlocks = blocks.filter((b) => b.date === s._day);
+    const dayBlocks = blocksByDay.get(s._day) || [];
     const hit = dayBlocks.find((b) => {
       const a = timeToMinutes(b.startTime);
       const z = timeToMinutes(b.endTime);
@@ -492,13 +563,13 @@ export function buildAnalytics(data, range, opts = {}) {
     });
     if (!hit) { focusUnmatched += s._minutes; continue; }
     if (!hit.linkedTaskId) { focusUnlinked += s._minutes; continue; }
-    const task = taskById.get(hit.linkedTaskId);
-    const bucket = task ? task.priority : null;
+    const overlapTask = taskById.get(hit.linkedTaskId);
+    const bucket = overlapTask ? overlapTask.priority : null;
     if (bucket && focusByPriority.has(bucket)) focusByPriority.set(bucket, s._minutes + focusByPriority.get(bucket));
     else focusUnlinked += s._minutes;
   }
   const focusPriorityRows = PRIORITIES.map((name) => ({ name, minutes: focusByPriority.get(name) }));
-  const hasBlocksInRange = blocks.some((b) => inSpan(b.date, range.start, range.end));
+  const hasBlocksInRange = blocksByDay.size > 0 || hasDirectLink;
 
   /* ---- hour-of-day totals ---- */
   const hourTotals = Array.from({ length: 24 }, (_, hour) => sum(sessionHour.map((row) => row[hour])));
@@ -507,7 +578,7 @@ export function buildAnalytics(data, range, opts = {}) {
   /* ---- calendar / consistency window ---- */
   const calEnd = range.end;
   let calStart = range.start;
-  const calSpan = dayList(calStart, calEnd).length;
+  const calSpan = dayCount(calStart, calEnd);
   if (calSpan > 90) calStart = addDaysLabel(calEnd, -89);
   const calDays = dayList(calStart, calEnd).map((d) => {
     const tasksDone = taskDay.get(d)?.done || 0;
@@ -520,70 +591,52 @@ export function buildAnalytics(data, range, opts = {}) {
       noData: dataStart != null && d < dataStart,
     };
   });
-  let run = 0;
-  let bestRun = 0;
-  let bestRunStart = null;
-  let gap = 0;
-  let bestGap = 0;
-  let bestGapStart = null;
-  for (const cell of calDays) {
-    if (cell.active) {
-      run += 1;
-      if (run === 1) bestRunStart = cell.label;
-      if (run > bestRun) bestRun = run;
-      gap = 0;
-    } else if (!cell.noData) {
-      gap += 1;
-      if (gap === 1) bestGapStart = cell.label;
-      if (gap > bestGap) bestGap = gap;
-    }
-  }
+  const bestRunInfo = longestRun(calDays);
+  const bestGapInfo = longestGap(calDays);
+  const bestRun = bestRunInfo.len;
+  const bestRunStart = bestRunInfo.start;
+  const bestGap = bestGapInfo.len;
+  const bestGapStart = bestGapInfo.start;
   const calActive = calDays.filter((c) => c.active).length;
   const calTotalTasks = sum(calDays.map((c) => c.tasksDone));
   const calMax = calDays.reduce((m, c) => Math.max(m, c.tasksDone), 0);
   const calBest = calDays.find((c) => c.tasksDone === calMax && c.active) || null;
 
-  /* ---- goals portfolio (current state only — no history is stored) ---- */
-  const activeGoals = goals.filter((g) => !g.done);
-  const doneGoals = goals.filter((g) => g.done);
-  const goalsStat = {
-    total: goals.length,
-    active: activeGoals.length,
-    done: doneGoals.length,
-    avgProgress: activeGoals.length
-      ? Math.round(sum(activeGoals.map((g) => goalProgress(g.progress))) / activeGoals.length)
-      : 0,
-    nearTarget: activeGoals.filter((g) => goalProgress(g.progress) >= 75),
-    rows: activeGoals
-      .map((g) => {
-        const target = Number(g.target);
-        const current = Number(g.current);
-        return {
-          id: g.id,
-          title: g.title,
-          kind: g.kind,
-          progress: goalProgress(g.progress),
-          current: Number.isFinite(current) ? current : 0,
-          target: Number.isFinite(target) ? target : 0,
-          unit: g.unit,
-          remaining:
-            Number.isFinite(target) && target > 0 && Number.isFinite(current)
-              ? Math.max(0, target - current)
-              : null,
-        };
-      })
-      .sort((a, b) => b.progress - a.progress),
-  };
+  /* ---- best/worst days in range (O(activeDays), no 400-day truncation) ---- */
+  let bestTaskDay = { label: range.start, done: 0, focus: sessionDay.get(range.start) || 0 };
+  for (const [d, slot] of [...taskDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    if (slot.done > bestTaskDay.done) {
+      bestTaskDay = { label: d, done: slot.done, focus: sessionDay.get(d) || 0 };
+    }
+  }
 
-  /* ---- best/worst days in range ---- */
-  const dayRows = dayList(range.start, range.end).map((d) => ({
-    label: d,
-    done: taskDay.get(d)?.done || 0,
-    focus: sessionDay.get(d) || 0,
-  }));
-  const bestTaskDay = dayRows.reduce((m, d) => (d.done > m.done ? d : m), dayRows[0] || { label: range.start, done: 0, focus: 0 });
-  const worstTaskDay = dayRows.reduce((m, d) => (d.done < m.done ? d : m), dayRows[0] || { label: range.start, done: 0, focus: 0 });
-  const bestFocusDay = dayRows.reduce((m, d) => (d.focus > m.focus ? d : m), dayRows[0] || { label: range.start, done: 0, focus: 0 });
+  let bestFocusDay = { label: range.start, done: taskDay.get(range.start)?.done || 0, focus: 0 };
+  for (const [d, focus] of [...sessionDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    if (focus > bestFocusDay.focus) {
+      bestFocusDay = { label: d, done: taskDay.get(d)?.done || 0, focus };
+    }
+  }
+
+  let worstTaskDay = null;
+  const totalSpanDays = dayCount(range.start, range.end);
+  const positiveDoneDays = [...taskDay.values()].filter((v) => v.done > 0).length;
+  if (positiveDoneDays < totalSpanDays) {
+    let cursor = range.start;
+    while (cursor <= range.end) {
+      if ((taskDay.get(cursor)?.done || 0) === 0) {
+        worstTaskDay = { label: cursor, done: 0, focus: sessionDay.get(cursor) || 0 };
+        break;
+      }
+      cursor = addDaysLabel(cursor, 1);
+    }
+  } else {
+    for (const [d, slot] of [...taskDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+      if (!worstTaskDay || slot.done < worstTaskDay.done) {
+        worstTaskDay = { label: d, done: slot.done, focus: sessionDay.get(d) || 0 };
+      }
+    }
+  }
+  if (!worstTaskDay) worstTaskDay = { label: range.start, done: 0, focus: 0 };
 
   return {
     range,
@@ -613,31 +666,32 @@ export function buildAnalytics(data, range, opts = {}) {
       max: calMax, best: calBest,
       truncated: calSpan > 90,
     },
-    goals: goalsStat,
     bestTaskDay,
     worstTaskDay,
     bestFocusDay,
-    hasAnyData: tasks.length + sessions.length + goals.length + blocks.length > 0,
+    hasAnyData: tasks.length + sessions.length + blocks.length > 0,
   };
 }
 
-/* ---------------- honest comparison helpers (additive) ----------------
-   Two engine quirks make the raw comparison fields unsafe to show as-is:
-   totalsFor() derives prev.activeDays against the CURRENT period's day
-   maps (so prev.activeDays is always 0), and the calendar's runStart /
-   gapStart remember the most recent run rather than the longest one.
-   These helpers give the view — and the tests — the correct values
-   without changing any existing engine behaviour. */
+/* ---------------- shared active-day & streak helpers ----------------
+   Reused across buildAnalytics(), Progress comparisons, and regression
+   tests so active-day counts and longest run/gap spans use one consistent
+   definition across every screen and exported PDF report. */
 
-/** Days in [start,end] holding a completed task or a focus session. */
+/** Days in [start,end] holding a completed task or a focus session (unbounded span). */
 export function activeDaysIn(tasks, sessions, start, end) {
-  const doneDays = new Set(tasks.filter((t) => t.status === 'done').map((t) => t.date));
-  const sessionDays = new Set();
-  for (const s of sessions) {
-    const d = localDayOf(s.startedAt);
-    if (d) sessionDays.add(d);
+  if (!start || !end || start > end) return 0;
+  const active = new Set();
+  for (const t of tasks || []) {
+    if (t?.status === 'done' && isValidDateLabel(t.date) && t.date >= start && t.date <= end) {
+      active.add(t.date);
+    }
   }
-  return dayList(start, end).filter((d) => doneDays.has(d) || sessionDays.has(d)).length;
+  for (const s of sessions || []) {
+    const d = localDayOf(s?.startedAt);
+    if (d && d >= start && d <= end) active.add(d);
+  }
+  return active.size;
 }
 
 /** Longest run of consecutive active days: {len, start}. First longest wins. */

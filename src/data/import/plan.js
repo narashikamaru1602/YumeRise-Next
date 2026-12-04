@@ -14,7 +14,7 @@
  *   - Unknown id                  -> added as a new record
  */
 
-const COLLECTIONS = ['tasks', 'goals', 'sessions', 'blocks'];
+const COLLECTIONS = ['tasks', 'sessions', 'blocks'];
 
 /** Stable stringify so identical records compare equal regardless of key order. */
 function stable(value) {
@@ -38,7 +38,7 @@ function indexById(list) {
 
 /**
  * @param {object} payload - result of parseExportText().payload
- * @param {object} existing - { tasks, goals, sessions, blocks } currently stored
+ * @param {object} existing - { tasks, sessions, blocks } currently stored
  * @param {{ strategy?: 'merge'|'replace', conflictPolicy?: 'keepExisting'|'useImported' }} [options]
  */
 export function buildPlan(payload, existing = {}, options = {}) {
@@ -109,12 +109,26 @@ export function buildPlan(payload, existing = {}, options = {}) {
     ...(existing.tasks || []).map((t) => t.id),
     ...(payload.records?.tasks || []).map((t) => t.id),
   ]);
+  const knownBlockIds = new Set([
+    ...(existing.blocks || []).map((b) => b.id),
+    ...(payload.records?.blocks || []).map((b) => b.id),
+  ]);
   let detached = 0;
   for (const list of [collections.blocks.add, collections.blocks.update]) {
     for (const block of list) {
       if (block.linkedTaskId && !knownTaskIds.has(block.linkedTaskId)) {
         block.linkedTaskId = null;
         detached += 1;
+      }
+    }
+  }
+  for (const list of [collections.sessions.add, collections.sessions.update]) {
+    for (const session of list) {
+      if (session.taskId && !knownTaskIds.has(session.taskId)) {
+        delete session.taskId;
+      }
+      if (session.blockId && !knownBlockIds.has(session.blockId)) {
+        delete session.blockId;
       }
     }
   }

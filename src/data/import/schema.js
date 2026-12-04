@@ -54,10 +54,11 @@ export function isDateLabel(value) {
   return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
 }
 
-/** 'HH:MM' within a day, or '' for "no time". */
+/** 'HH:MM' within a day, or '' / null / undefined for "no time". */
 export function isTimeLabel(value) {
-  if (value === '') return true;
-  const match = TIME_LABEL.exec(String(value || ''));
+  if (value == null || value === '') return true;
+  if (typeof value !== 'string') return false;
+  const match = TIME_LABEL.exec(value);
   if (!match) return false;
   // Both fields must be real clock values: '12:99' and '24:00' are rejected
   // (previously any total < 1440 passed, so '12:99' was accepted).
@@ -126,43 +127,6 @@ export function normalizeTask(raw, { now } = {}) {
   };
 }
 
-/* ---------------- Goals ---------------- */
-
-const KINDS = ['active', 'long'];
-
-export function normalizeGoal(raw, { now } = {}) {
-  if (!isPlainObject(raw)) return { ok: false, reason: 'Goal is not an object' };
-  if (!isNonEmptyString(raw.id, 128)) return { ok: false, reason: 'Goal id is missing or invalid' };
-  if (!isNonEmptyString(raw.title, 500)) return { ok: false, reason: `Goal "${short(raw.id)}" has no usable title` };
-  if (!isOptionalString(raw.note, 5000)) return { ok: false, reason: `Goal "${short(raw.title)}" has an invalid note` };
-  if (!KINDS.includes(raw.kind)) return { ok: false, reason: `Goal "${short(raw.title)}" has an invalid kind` };
-  if (!isFiniteNumber(raw.progress)) return { ok: false, reason: `Goal "${short(raw.title)}" has invalid progress` };
-  if (raw.target != null && !isFiniteNumber(raw.target)) return { ok: false, reason: `Goal "${short(raw.title)}" has an invalid target` };
-  if (raw.current != null && !isFiniteNumber(raw.current)) return { ok: false, reason: `Goal "${short(raw.title)}" has an invalid current value` };
-  if (!isOptionalString(raw.unit, 40)) return { ok: false, reason: `Goal "${short(raw.title)}" has an invalid unit` };
-
-  const stamp = now || new Date().toISOString();
-  return {
-    ok: true,
-    record: {
-      id: raw.id,
-      title: raw.title.trim(),
-      kind: raw.kind,
-      note: String(raw.note || '').trim(),
-      progress: Math.min(100, Math.max(0, Math.round(Number(raw.progress)))),
-      // Clamped at 0: negative targets/counts are meaningless and used to flow
-      // straight into the UI and analytics.
-      target: Math.max(0, Number(raw.target) || 0),
-      current: Math.max(0, Number(raw.current) || 0),
-      unit: String(raw.unit || '').trim(),
-      // `=== true` so the string "false" is not read as done.
-      done: raw.done === true,
-      createdAt: optionalTimestamp(raw.createdAt) || stamp,
-      updatedAt: optionalTimestamp(raw.updatedAt) || stamp,
-    },
-  };
-}
-
 /* ---------------- Focus sessions ---------------- */
 
 export function normalizeSession(raw, { now } = {}) {
@@ -176,6 +140,13 @@ export function normalizeSession(raw, { now } = {}) {
   const minutes = raw.minutes;
   if (raw.startedAt != null && !isTimestamp(raw.startedAt)) return { ok: false, reason: `Session "${short(raw.id)}" has an invalid start time` };
   if (!isOptionalString(raw.note, 500)) return { ok: false, reason: `Session "${short(raw.id)}" has an invalid note` };
+  if (raw.taskId != null && !isNonEmptyString(raw.taskId, 128)) return { ok: false, reason: `Session "${short(raw.id)}" has an invalid task reference` };
+  if (!isOptionalString(raw.taskTitle, 500)) return { ok: false, reason: `Session "${short(raw.id)}" has an invalid task title` };
+  if (raw.blockId != null && !isNonEmptyString(raw.blockId, 128)) return { ok: false, reason: `Session "${short(raw.id)}" has an invalid block reference` };
+
+  const taskId = typeof raw.taskId === 'string' && raw.taskId.trim() ? raw.taskId.trim() : null;
+  const taskTitle = typeof raw.taskTitle === 'string' ? raw.taskTitle.trim() : '';
+  const blockId = typeof raw.blockId === 'string' && raw.blockId.trim() ? raw.blockId.trim() : null;
 
   const stamp = now || new Date().toISOString();
   return {
@@ -187,6 +158,9 @@ export function normalizeSession(raw, { now } = {}) {
       minutes: Math.max(1, Math.round(minutes)),
       startedAt: optionalTimestamp(raw.startedAt) || stamp,
       note: String(raw.note || '').trim(),
+      ...(taskId ? { taskId } : {}),
+      ...(taskTitle ? { taskTitle } : {}),
+      ...(blockId ? { blockId } : {}),
       createdAt: optionalTimestamp(raw.createdAt) || stamp,
     },
   };
@@ -198,6 +172,7 @@ export function normalizeBlock(raw, { now } = {}) {
   if (!isPlainObject(raw)) return { ok: false, reason: 'Block is not an object' };
   if (!isNonEmptyString(raw.id, 128)) return { ok: false, reason: 'Block id is missing or invalid' };
   if (!isNonEmptyString(raw.title, 500)) return { ok: false, reason: `Block "${short(raw.id)}" has no usable title` };
+  if (!isOptionalString(raw.description, 2000)) return { ok: false, reason: `Block "${short(raw.title)}" has an invalid description` };
   if (raw.date != null && !isDateLabel(raw.date)) return { ok: false, reason: `Block "${short(raw.title)}" has an invalid date` };
   if (raw.startTime != null && !isTimeLabel(raw.startTime)) return { ok: false, reason: `Block "${short(raw.title)}" has an invalid start time` };
   if (!isTimeLabel(raw.endTime)) return { ok: false, reason: `Block "${short(raw.title)}" has an invalid end time` };
@@ -205,12 +180,14 @@ export function normalizeBlock(raw, { now } = {}) {
     return { ok: false, reason: `Block "${short(raw.title)}" has an invalid task link` };
   }
 
+  const description = typeof raw.description === 'string' ? raw.description.trim() : '';
   const stamp = now || new Date().toISOString();
   return {
     ok: true,
     record: {
       id: raw.id,
       title: raw.title.trim(),
+      ...(description ? { description } : {}),
       date: raw.date || null,
       startTime: raw.startTime || '09:00',
       endTime: raw.endTime || '',
@@ -225,7 +202,6 @@ export function normalizeBlock(raw, { now } = {}) {
 
 export const NORMALIZERS = Object.freeze({
   tasks: normalizeTask,
-  goals: normalizeGoal,
   sessions: normalizeSession,
   blocks: normalizeBlock,
 });

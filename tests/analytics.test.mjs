@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sum, pctOf, pctChange, clamp, goalProgress,
+  sum, pctOf, pctChange, clamp,
   localDayOf, localMinutesOf, spanMinutes,
-  dayShort, resolveRange, rangeLabel, dayList, makeBuckets, granularityFor,
+  dayShort, resolveRange, rangeLabel, dayList, makeBuckets, granularityFor, dayCount,
   buildAnalytics, RANGES,
   activeDaysIn, longestRun, longestGap,
 } from '../src/data/analytics.js';
-import { dayIndex, startOfWeek, addDaysLabel, timeToMinutes, formatDuration } from '../src/core/utils.js';
+import { dayIndex, startOfWeek, addDaysLabel, timeToMinutes, formatDuration, isValidDateLabel } from '../src/core/utils.js';
 
 /* ============================================================
    Deterministic fixture. All timestamps are timezone-naive so
@@ -147,15 +147,18 @@ test('resolveRange 90 days uses a week granularity and a 90-day previous window'
   assert.equal(r.granularity, 'week');
 });
 
-test('resolveRange all: bounded by dataStart, no previous window', () => {
+test('resolveRange all: bounded by full dataStart without arbitrary 365-day truncation', () => {
   const r = resolveRange('all', 0, TODAY, '2026-05-01');
   assert.equal(r.start, '2026-05-01');
   assert.equal(r.end, TODAY);
   assert.equal(r.prevStart, null);
   assert.equal(r.allTime, true);
-  // ancient dataStart is floored at one year back
-  const floored = resolveRange('all', 0, TODAY, '2019-01-01');
-  assert.equal(floored.start, addDaysLabel(TODAY, -365));
+  // Multi-year dataStart is preserved in full (no 365-day cap).
+  const old = resolveRange('all', 0, TODAY, '2019-01-01');
+  assert.equal(old.start, '2019-01-01');
+  // Missing dataStart falls back cleanly to today.
+  const empty = resolveRange('all', 0, TODAY, null);
+  assert.equal(empty.start, TODAY);
 });
 
 /* ---------------- buckets ---------------- */
@@ -241,12 +244,8 @@ test('buildAnalytics: week totals, comparisons and deltas over real-shaped recor
   assert.equal(a.deltas.focus.abs, 75);
   assert.equal(a.deltas.focus.pct, 125);
   assert.equal(a.deltas.completion.abs, 8);
-  // Known engine quirk (documented, corrected in the view via activeDaysIn):
-  // totalsFor derives prev.activeDays against the CURRENT period's day maps,
-  // so engine prev.activeDays is always 0 and this delta is not a real
-  // comparison. The view recomputes the true value with activeDaysIn().
-  assert.equal(a.prev.activeDays, 0);
-  assert.equal(a.deltas.activeDays.abs, 2); // = current activeDays − 0
+  assert.equal(a.prev.activeDays, 1);
+  assert.equal(a.deltas.activeDays.abs, 1); // 2 current activeDays − 1 previous activeDay
   assert.equal(activeDaysIn(data.tasks, data.sessions, range.prevStart, range.prevEnd), 1);
 
   // bucket-level spot checks (Thu 15 = index 3, Fri 16 = index 4)
@@ -289,6 +288,41 @@ test('buildAnalytics: focus-by-priority matches sessions to linked blocks (and i
   assert.equal(a.focusPriority.total, 135);
 });
 
+test('buildAnalytics: focus-by-priority uses direct taskId or blockId without double-counting', () => {
+  const data = {
+    tasks: [
+      task('t-high', '2026-10-15', 'High', 'done'),
+      task('t-med', '2026-10-15', 'Medium', 'open'),
+    ],
+    blocks: [
+      { id: 'b-med', date: '2026-10-15', startTime: '09:00', endTime: '10:00', title: 'Med block', linkedTaskId: 't-med' },
+      { id: 'b-open', date: '2026-10-15', startTime: '11:00', endTime: '12:00', title: 'Unlinked block', linkedTaskId: null },
+    ],
+    sessions: [
+      // Direct taskId + blockId linked to same task -> counted ONCE (25m), not 50m.
+      { id: 's-both', minutes: 25, startedAt: '2026-10-15T09:10:00', taskId: 't-med', blockId: 'b-med' },
+      // Direct taskId outside any block (Quick Focus on a High task).
+      { id: 's-direct', minutes: 30, startedAt: '2026-10-15T18:00:00', taskId: 't-high', blockId: null },
+      // Block link fallback (no direct taskId).
+      { id: 's-blk', minutes: 20, startedAt: '2026-10-15T09:35:00', taskId: null, blockId: 'b-med' },
+      // Session linked only to unlinked block.
+      { id: 's-unlinked-blk', minutes: 15, startedAt: '2026-10-15T11:05:00', taskId: null, blockId: 'b-open' },
+      // Free Quick Focus without task or block.
+      { id: 's-free', minutes: 10, startedAt: '2026-10-15T20:00:00', taskId: null, blockId: null },
+    ],
+  };
+
+  const a = buildAnalytics(data, resolveRange('week', 0, TODAY), { today: TODAY });
+  assert.deepEqual(a.focusPriority.rows, [
+    { name: 'High', minutes: 30 },
+    { name: 'Medium', minutes: 45 }, // 25 + 20, zero double-count
+    { name: 'Low', minutes: 0 },
+  ]);
+  assert.equal(a.focusPriority.unlinked, 15);
+  assert.equal(a.focusPriority.unmatched, 10);
+  assert.equal(a.focusPriority.total, 100);
+});
+
 test('buildAnalytics: hour matrix buckets sessions by local weekday and hour', () => {
   const a = buildAnalytics(fixture(), resolveRange('week', 0, TODAY), { today: TODAY });
   const thu = dayIndex('2026-10-15');
@@ -311,10 +345,7 @@ test('buildAnalytics: calendar window computes runs, gaps and honest no-data day
   assert.equal(cal.run, 2);
   assert.equal(cal.runStart, '2026-10-15'); // correct here: no later run starts
   assert.equal(cal.gap, 3); // 12th–14th
-  // Known engine quirk (documented, corrected in the view): gapStart/runStart
-  // remember the MOST RECENT run start, not the longest one — here the short
-  // 17th–18th gap overwrites the 12th. longestRun/longestGap re-pair them.
-  assert.equal(cal.gapStart, '2026-10-17');
+  assert.equal(cal.gapStart, '2026-10-12');
   assert.deepEqual(longestRun(cal.days), { len: 2, start: '2026-10-15' });
   assert.deepEqual(longestGap(cal.days), { len: 3, start: '2026-10-12' });
   assert.equal(cal.max, 6);
@@ -336,16 +367,9 @@ test('buildAnalytics: monthly trends cover full history with a month-to-date fla
   assert.equal(a.months[1].isMtd, true);
 });
 
-test('buildAnalytics: goals portfolio reflects current state only', () => {
+test('buildAnalytics: ignores legacy goals property cleanly when provided', () => {
   const a = buildAnalytics(fixture(), resolveRange('week', 0, TODAY), { today: TODAY });
-  assert.equal(a.goals.total, 2);
-  assert.equal(a.goals.active, 1);
-  assert.equal(a.goals.done, 1);
-  assert.equal(a.goals.avgProgress, 40);
-  assert.equal(a.goals.nearTarget.length, 0);
-  assert.equal(a.goals.rows[0].title, 'Run 10 km');
-  assert.equal(a.goals.rows[0].progress, 40);
-  assert.equal(a.goals.rows[0].remaining, 6);
+  assert.equal('goals' in a, false);
 });
 
 /* ---------------- ranges over the same fixture ---------------- */
@@ -404,7 +428,7 @@ test('buildAnalytics empty: every figure is zero or null — never a fabricated 
   assert.equal(a.deltas.done.pct, null); // zero baseline → no percentage
   // engine coercion: null − null → 0. The view nulls this field when either
   // rate is missing, so a "0 pp" change is never shown without real rates.
-  assert.equal(a.deltas.completion.abs, 0);
+  assert.equal(a.deltas.completion.abs, null);
   assert.equal(a.months.length, 0);
   assert.deepEqual(a.priority.map((p) => p.due), [0, 0, 0]);
   assert.equal(a.focusPriority.supported, false);
@@ -413,8 +437,6 @@ test('buildAnalytics empty: every figure is zero or null — never a fabricated 
   assert.equal(a.calendar.active, 0);
   assert.equal(a.calendar.best, null);
   assert.equal(a.calendar.run, 0);
-  assert.equal(a.goals.total, 0);
-  assert.equal(a.goals.active, 0);
   assert.equal(a.series.every((b) => b.done === 0 && b.focus === 0 && b.planned === 0), true);
 });
 
@@ -442,12 +464,6 @@ test('buildAnalytics survives malformed records without inventing values', () =>
   assert.equal(a.totals.planned, 0);
   assert.equal(a.focusPriority.unmatched, 20); // no usable block times
   assert.equal(a.hours.peakHour, 7);
-  // Regression fix: a non-numeric goal progress is coerced defensively
-  // (treated as 0) instead of leaking NaN through clamp() into rows,
-  // averages and comparisons.
-  assert.equal(a.goals.rows[0].progress, 0);
-  assert.ok(Number.isFinite(a.goals.avgProgress));
-  assert.equal(a.goals.nearTarget.length, 0);
 });
 
 test('90-day range uses week buckets and still compares against the prior 90 days', () => {
@@ -501,33 +517,6 @@ test('longestRun / longestGap pair the true length with its start day', () => {
 
 /* ============ audit regressions ========== */
 
-test('goalProgress never yields NaN and stays in 0..100', () => {
-  assert.equal(goalProgress(42), 42);
-  assert.equal(goalProgress('50'), 50, 'numeric strings coerce');
-  assert.equal(goalProgress('weird'), 0, 'non-numeric treated as not started');
-  assert.equal(goalProgress(null), 0);
-  assert.equal(goalProgress(undefined), 0);
-  assert.equal(goalProgress(NaN), 0);
-  assert.equal(goalProgress(Infinity), 0);
-  assert.equal(goalProgress(150), 100, 'clamped above');
-  assert.equal(goalProgress(-10), 0, 'clamped below');
-  assert.ok(Number.isFinite(goalProgress('weird')), 'never NaN');
-});
-
-test('goals with non-numeric target/current degrade to honest zeroed rows', () => {
-  const data = fixture();
-  data.goals = [
-    { id: 'g-bad', title: 'Bad', kind: 'active', progress: 'abc', target: 'x', current: 'y', unit: '', done: false },
-  ];
-  const a = buildAnalytics(data, resolveRange('week', 0, TODAY), { today: TODAY });
-  const row = a.goals.rows[0];
-  assert.equal(row.progress, 0);
-  assert.equal(row.target, 0);
-  assert.equal(row.current, 0);
-  assert.equal(row.remaining, null, 'no fabricated remaining value');
-  assert.ok(Number.isFinite(a.goals.avgProgress));
-});
-
 test('timeToMinutes rejects impossible clock values', () => {
   assert.equal(timeToMinutes('00:00'), 0);
   assert.equal(timeToMinutes('23:59'), 23 * 60 + 59);
@@ -541,4 +530,129 @@ test('formatDuration never renders Infinity or NaN', () => {
   assert.equal(formatDuration(-Infinity), '0m');
   assert.equal(formatDuration(NaN), '0m');
   assert.equal(formatDuration(90), '1h 30m');
+});
+
+test('all-time analytics handles records older than 400 days without truncation', () => {
+  const data = {
+    tasks: [
+      task('y2024a', '2024-03-15', 'High', 'done'),
+      task('y2024b', '2024-03-15', 'Medium', 'done'),
+      task('y2025a', '2025-07-01', 'Low', 'todo'),
+      task('y2026a', '2026-10-17', 'High', 'done'),
+      task('y2026b', '2026-10-18', 'High', 'done'),
+      task('y2026c', '2026-10-18', 'Medium', 'done'),
+      task('y2026d', '2026-10-18', 'Low', 'done'),
+    ],
+    sessions: [
+      { id: 's-old', minutes: 120, startedAt: '2024-03-15T10:00:00' },
+      { id: 's-mid', minutes: 45, startedAt: '2025-07-01T15:00:00' },
+      { id: 's-new', minutes: 150, startedAt: '2026-10-18T09:00:00' },
+    ],
+    goals: [],
+    blocks: [],
+  };
+
+  const range = resolveRange('all', 0, TODAY, '2024-03-15');
+  assert.equal(range.start, '2024-03-15');
+  const expectedDays = dayCount('2024-03-15', TODAY);
+  assert.ok(expectedDays > 400, `expected >400 days, got ${expectedDays}`);
+
+  const a = buildAnalytics(data, range, { today: TODAY });
+  assert.equal(a.granularity, 'month');
+  assert.equal(a.totals.days, expectedDays);
+  assert.equal(a.totals.done, 6);
+  assert.equal(a.totals.due, 7);
+  assert.equal(a.totals.focus, 315);
+  assert.equal(a.totals.sessions, 3);
+  // Active days across the 948-day span: 2024-03-15, 2025-07-01 (session), 2026-10-17, 2026-10-18.
+  assert.equal(a.totals.activeDays, 4);
+  assert.equal(activeDaysIn(data.tasks, data.sessions, '2024-03-15', TODAY), 4);
+  // Records after day 400 must still be found by bestTaskDay & bestFocusDay.
+  assert.equal(a.bestTaskDay.label, '2026-10-18');
+  assert.equal(a.bestTaskDay.done, 3);
+  assert.equal(a.bestFocusDay.label, '2026-10-18');
+  assert.equal(a.bestFocusDay.focus, 150);
+  // True per-calendar-day average vs per-bucket average.
+  assert.equal(a.totals.avgFocus, Math.round(315 / expectedDays));
+});
+
+test('large multi-year dataset maintains exact analytics totals (with diagnostic timing)', (t) => {
+  const tasks = [];
+  const sessions = [];
+  const blocks = [];
+  const start = '2022-01-01';
+  const spanDays = dayCount(start, TODAY); // >1,700 days
+  let expectedDone = 0;
+  let expectedFocus = 0;
+  const expectedActiveDays = new Set();
+
+  for (let i = 0; i < 2000; i += 1) {
+    const day = addDaysLabel(start, i % spanDays);
+    const id = `bulk-t-${i}`;
+    const done = i % 2 === 0;
+    tasks.push({ id, date: day, priority: 'High', status: done ? 'done' : 'todo', createdAt: `${day}T09:00:00` });
+    if (done) {
+      expectedDone += 1;
+      expectedActiveDays.add(day);
+    }
+    if (i % 4 === 0) {
+      blocks.push({ id: `bulk-b-${i}`, date: day, startTime: '09:00', endTime: '10:00', linkedTaskId: id, createdAt: `${day}T08:00:00` });
+      sessions.push({ id: `bulk-s-${i}`, minutes: 30, startedAt: `${day}T09:15:00` });
+      expectedFocus += 30;
+      expectedActiveDays.add(day);
+    }
+  }
+
+  const t0 = performance.now();
+  const range = resolveRange('all', 0, TODAY, start);
+  const a = buildAnalytics({ tasks, sessions, goals: [], blocks }, range, { today: TODAY });
+  const elapsedMs = performance.now() - t0;
+  t.diagnostic(`buildAnalytics over 2000 tasks / 500 blocks / 500 sessions across ${spanDays} days took ${elapsedMs.toFixed(2)}ms`);
+
+  assert.equal(a.totals.days, spanDays);
+  assert.equal(a.totals.due, 2000);
+  assert.equal(a.totals.done, expectedDone);
+  assert.equal(a.totals.focus, expectedFocus);
+  assert.equal(a.totals.activeDays, expectedActiveDays.size);
+  assert.equal(a.focusPriority.rows.find((r) => r.name === 'High').minutes, expectedFocus);
+});
+
+test('F-04: impossible calendar dates (e.g. 2026-99-99 or 2026-02-31) do not corrupt dataStart or totals', () => {
+  assert.equal(isValidDateLabel('2026-02-28'), true);
+  assert.equal(isValidDateLabel('2024-02-29'), true);
+  assert.equal(isValidDateLabel('2026-02-29'), false);
+  assert.equal(isValidDateLabel('2026-99-99'), false);
+  assert.equal(isValidDateLabel('2025-13-01'), false);
+
+  const rangeWithCorruptDataStart = resolveRange('all', 0, TODAY, '2020-99-99');
+  assert.equal(rangeWithCorruptDataStart.start, TODAY);
+
+  const data = {
+    tasks: [
+      task('bad-rollover', '2026-02-31', 'High', 'done', { createdAt: '2026-10-15T12:00:00.000' }),
+      task('bad-month', '2025-99-99', 'High', 'done', { createdAt: '2026-10-15T12:00:00.000' }),
+      task('good', '2026-10-15', 'High', 'done'),
+    ],
+    sessions: [],
+    goals: [],
+    blocks: [
+      { id: 'bad-blk', date: '2026-02-30', startTime: '09:00', endTime: '10:00' },
+    ],
+  };
+
+  const range = resolveRange('all', 0, TODAY, '2026-10-15');
+  const a = buildAnalytics(data, range, { today: TODAY });
+  assert.equal(a.dataStart, '2026-10-15');
+  assert.equal(a.totals.due, 1);
+  assert.equal(a.totals.done, 1);
+  assert.equal(a.totals.planned, 0);
+  assert.equal(activeDaysIn(data.tasks, [], '2026-01-01', TODAY), 1);
+});
+
+test('F-12: localMinutesOf rejects non-strings and null instead of falling back to epoch 0', () => {
+  assert.equal(localMinutesOf(null), null);
+  assert.equal(localMinutesOf(undefined), null);
+  assert.equal(localMinutesOf(false), null);
+  assert.equal(localMinutesOf(0), null);
+  assert.equal(localMinutesOf('   '), null);
 });

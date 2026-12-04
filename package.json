@@ -1,7 +1,7 @@
 {
   "name": "yumerise-next",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "YumeRise Next — calm productivity app for phone and desktop (Vite web + Capacitor 8 Android + Electron desktop).",
   "main": "desktop/main.cjs",
@@ -39,6 +39,7 @@
       "dist/**/*",
       "desktop/main.cjs",
       "desktop/preload.cjs",
+      "desktop/security.cjs",
       "public/icon.svg",
       "package.json"
     ],
@@ -54,7 +55,7 @@
           ]
         }
       ],
-      "artifactName": "Yumerise-Setup-${version}.${ext}"
+      "artifactName": "YumeRise-Next-Setup-v${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,

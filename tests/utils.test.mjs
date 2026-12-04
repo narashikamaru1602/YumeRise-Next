@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   todayLabel,
+  localDayOf,
   addDaysLabel,
   labelToDate,
   timeToMinutes,
@@ -10,6 +11,8 @@ import {
   formatClock,
   dayIndex,
   startOfWeek,
+  summarizeWeekSessions,
+  summarizeTaskFocus,
 } from '../src/core/utils.js';
 
 test('todayLabel formats YYYY-MM-DD with zero padding', () => {
@@ -71,4 +74,66 @@ test('startOfWeek returns the Monday of the same week', () => {
   assert.equal(startOfWeek('2026-10-21'), '2026-10-19'); // Wednesday -> Monday
   assert.equal(startOfWeek('2026-10-19'), '2026-10-19'); // Monday stays
   assert.equal(startOfWeek('2026-10-25'), '2026-10-19'); // Sunday -> prior Monday
+});
+
+test('localDayOf formats valid timestamps in local time and rejects invalid/non-string inputs', () => {
+  assert.equal(localDayOf('2026-10-15T14:30:00'), '2026-10-15');
+  assert.equal(localDayOf(''), null);
+  assert.equal(localDayOf(null), null);
+  assert.equal(localDayOf(undefined), null);
+  assert.equal(localDayOf('not-a-date'), null);
+
+  // Explicit UTC timestamp must map to whatever local calendar day Date produces.
+  const utc = '2026-10-15T22:30:00.000Z';
+  assert.equal(localDayOf(utc), todayLabel(new Date(utc)));
+});
+
+test('summarizeWeekSessions buckets by local day and excludes future or malformed records', () => {
+  // Construct local timestamps near midnight via Date so test is valid in every timezone.
+  const monLate = new Date(2026, 9, 12, 23, 45, 0).toISOString(); // Mon 12 Oct 23:45 local
+  const wed = new Date(2026, 9, 14, 10, 0, 0).toISOString();     // Wed 14 Oct 10:00 local (today)
+  const thuFuture = new Date(2026, 9, 15, 9, 0, 0).toISOString(); // Thu 15 Oct (future relative to Wed)
+  const lastSun = new Date(2026, 9, 11, 23, 55, 0).toISOString(); // Prior week
+
+  const summary = summarizeWeekSessions(
+    [
+      { id: 's1', minutes: 30, startedAt: monLate },
+      { id: 's2', minutes: 45, startedAt: wed },
+      { id: 's3', minutes: 60, startedAt: thuFuture },
+      { id: 's4', minutes: 20, startedAt: lastSun },
+      { id: 'bad', minutes: 50, startedAt: 'garbage' },
+    ],
+    '2026-10-14'
+  );
+
+  assert.equal(summary.todayMinutes, 45);
+  assert.equal(summary.weekMinutes, 75);
+  assert.equal(summary.weekSessionsCount, 2);
+  assert.equal(summary.weekData[0].value, 30); // Mon
+  assert.equal(summary.weekData[2].value, 45); // Wed
+  assert.equal(summary.weekData[3].value, 0);  // Thu future excluded
+});
+
+
+test('summarizeTaskFocus aggregates minutes, session counts, and latest timestamp by taskId', () => {
+  const map = summarizeTaskFocus([
+    { id: 's1', taskId: 't1', minutes: 25, startedAt: '2026-10-15T09:00:00.000Z' },
+    { id: 's2', taskId: 't1', minutes: 15, startedAt: '2026-10-15T11:30:00.000Z' },
+    { id: 's3', taskId: 't2', minutes: 40, startedAt: '2026-10-15T14:00:00.000Z' },
+    { id: 's4', taskId: null, minutes: 20, startedAt: '2026-10-15T15:00:00.000Z' },
+    { id: 's5', taskId: 't1', minutes: 0, startedAt: '2026-10-15T16:00:00.000Z' },
+    { id: 's6', taskId: 't2', minutes: 10, startedAt: 'not-a-date' },
+  ]);
+
+  assert.equal(map.size, 2);
+  assert.deepEqual(map.get('t1'), {
+    minutes: 40,
+    count: 2,
+    lastStartedAt: '2026-10-15T11:30:00.000Z',
+  });
+  assert.deepEqual(map.get('t2'), {
+    minutes: 40,
+    count: 1,
+    lastStartedAt: '2026-10-15T14:00:00.000Z',
+  });
 });
