@@ -1,14 +1,16 @@
 /**
- * Tasks screen — full list with filters, create/edit dialog (title, date,
- * times, priority, description, checklist), completion toggle and delete.
- * All mutations persist to IndexedDB; the list always reflects stored data.
+ * Tasks screen — filters, structured list with inline checklists and Focus
+ * triggers, accessible create/edit modal with inline validation, and safe delete.
  */
 
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { navigate } from '../core/router.js';
 import { taskItem, pageHead, card } from '../ui/components.js';
-import { emptyState, loadingState, errorState, toast, openDialog, field, textInput, selectInput } from '../ui/kit.js';
+import {
+  emptyState, loadingState, errorState, toast, openDialog, confirmDialog,
+  field, setFieldError, textInput, selectInput,
+} from '../ui/kit.js';
 import {
   listTasks, listSessions, addTask, saveTask, toggleTask, deleteTask, toggleChecklistItem, PRIORITIES,
 } from '../data/repositories.js';
@@ -57,7 +59,7 @@ export async function tasksView() {
         title: 'Tasks',
         sub: `${tasks.filter((t) => t.status !== 'done').length} open · ${tasks.filter((t) => t.status === 'done').length} done`,
         actions: [
-          h('button', { class: 'btn btn-primary', onClick: () => openTaskDialog() }, icon('plus'), 'New task'),
+          h('button', { type: 'button', class: 'btn btn-primary', 'data-btn-id': 'add-task', onClick: () => openTaskDialog() }, icon('plus'), 'New task'),
         ],
       })
     );
@@ -68,6 +70,7 @@ export async function tasksView() {
         h(
           'button',
           {
+            type: 'button',
             class: 'filter-chip',
             'aria-pressed': String(filter === f.key),
             onClick: () => {
@@ -94,12 +97,17 @@ export async function tasksView() {
               ? 'Add your first task for today. Small and specific works best.'
               : 'Tasks you add will appear here.',
           actionLabel: filter === 'done' ? null : 'Add a task',
+          actionBtnId: 'add-task',
           onAction: () => openTaskDialog(),
         })
       );
     } else {
       const ul = h('ul', { class: 'task-list', role: 'list' });
       for (const task of list) {
+        const sMin = task.startTime ? timeToMinutes(task.startTime) : null;
+        const eMin = task.endTime ? timeToMinutes(task.endTime) : null;
+        const spanMin = sMin != null && eMin != null && eMin > sMin ? eMin - sMin : undefined;
+
         ul.appendChild(
           taskItem(task, {
             focusStats: focusStatsByTask.get(task.id) || null,
@@ -122,6 +130,19 @@ export async function tasksView() {
                 toast('Could not update checklist item', { type: 'error' });
               }
             },
+            onFocus: () => {
+              const ok = timer.setTaskContext({
+                taskId: task.id,
+                taskTitle: task.title,
+                blockId: null,
+                durationMin: spanMin,
+              });
+              if (!ok) {
+                toast('Finish or reset your active Focus session before switching tasks.', { type: 'info' });
+                return;
+              }
+              navigate('focus');
+            },
             onOpen: () => openTaskDialog(task),
           })
         );
@@ -132,8 +153,6 @@ export async function tasksView() {
     root.appendChild(body);
   }
 
-  /* After a dialog closes and the page re-renders, the opener element is gone
-     and focus silently falls to <body>. Move it to the page heading instead. */
   function focusHeading() {
     const heading = root.querySelector('h1');
     if (!heading) return;
@@ -154,6 +173,13 @@ export async function tasksView() {
     );
     const description = h('textarea', { class: 'textarea', placeholder: 'Optional context', maxlength: '1000' });
     description.value = task?.description || '';
+
+    title.addEventListener('input', () => {
+      if (title.value.trim()) setFieldError(title, '');
+    });
+    const clearTimeError = () => setFieldError(end, '');
+    start.addEventListener('change', clearTimeError);
+    end.addEventListener('change', clearTimeError);
 
     const checklistRows = h('div', { class: 'checklist-rows' });
     const checklistEmpty = h(
@@ -254,7 +280,8 @@ export async function tasksView() {
               'button',
               {
                 type: 'button',
-                class: 'btn btn-soft',
+                class: 'btn btn-soft btn-sm',
+                'data-btn-id': 'quick-focus',
                 onClick: () => {
                   const sMin = start.value ? timeToMinutes(start.value) : null;
                   const eMin = end.value ? timeToMinutes(end.value) : null;
@@ -279,22 +306,17 @@ export async function tasksView() {
           )
         : null,
       field('Title', title),
+      h('div', { class: 'form-grid-2' }, field('Date', date), field('Priority', priority)),
       h(
         'div',
-        { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' } },
-        field('Date', date),
-        field('Priority', priority)
-      ),
-      h(
-        'div',
-        { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' } },
+        { class: 'form-grid-2' },
         field('Start time (optional)', start, { hint: 'Leave blank for any time' }),
         field('End time (optional)', end)
       ),
       field('Description', description),
       h(
         'div',
-        { class: 'switch-row', style: { justifyContent: 'space-between', marginBottom: 'var(--space-2)' } },
+        { class: 'checklist-head' },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 'var(--space-2)' } },
@@ -303,7 +325,7 @@ export async function tasksView() {
         ),
         h(
           'button',
-          { type: 'button', class: 'btn btn-soft', onClick: () => addChecklistRow({ id: null, text: '', done: false }, { focus: true }) },
+          { type: 'button', class: 'btn btn-soft btn-sm', onClick: () => addChecklistRow({ id: null, text: '', done: false }, { focus: true }) },
           icon('plus'),
           'Add item'
         )
@@ -321,9 +343,12 @@ export async function tasksView() {
             class: 'btn btn-danger',
             onClick: async () => {
               if (delBtn.disabled) return;
-              const ok = confirm(
-                `Delete “${task.title}”? Linked plan blocks will be unlinked, and any recorded Focus sessions will be preserved.`
-              );
+              const ok = await confirmDialog({
+                title: 'Delete task?',
+                message: `Delete “${task.title}”? Linked plan blocks will be unlinked, and any recorded Focus sessions will be preserved.`,
+                confirmLabel: 'Delete task',
+                tone: 'danger',
+              });
               if (!ok) return;
               delBtn.disabled = true;
               save.disabled = true;
@@ -348,7 +373,7 @@ export async function tasksView() {
       : null;
     const save = h(
       'button',
-      { type: 'button', class: 'btn btn-primary', onClick: onSubmit },
+      { type: 'button', class: 'btn btn-primary', 'data-btn-id': isEdit ? 'save' : 'add-task', onClick: onSubmit },
       isEdit ? 'Save changes' : 'Add task'
     );
 
@@ -361,16 +386,16 @@ export async function tasksView() {
     async function onSubmit() {
       const trimmed = title.value.trim();
       if (!trimmed) {
+        setFieldError(title, 'Enter a title for this task.');
         title.focus();
-        toast('A title is required', { type: 'error' });
         return;
       }
       if (start.value && end.value) {
         const startMin = timeToMinutes(start.value);
         const endMin = timeToMinutes(end.value);
         if (startMin == null || endMin == null || endMin <= startMin) {
+          setFieldError(end, 'End time must be after start time.');
           end.focus();
-          toast('End time must be after start time', { type: 'error' });
           return;
         }
       }
@@ -378,8 +403,6 @@ export async function tasksView() {
         .map((row) => {
           const original = row._item;
           return {
-            // Rows that came from the stored task keep their id; checkbox state
-            // reflects live edits in the dialog.
             id: original?.id ?? uid(),
             text: row.querySelector('.input').value.trim(),
             done: Boolean(row._done),

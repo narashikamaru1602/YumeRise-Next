@@ -40,13 +40,21 @@
       "desktop/main.cjs",
       "desktop/preload.cjs",
       "desktop/security.cjs",
+      "desktop/build/icon.ico",
       "public/icon.svg",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop/build/icon.ico",
+        "to": "icon.ico"
+      }
     ],
     "extraMetadata": {
       "main": "desktop/main.cjs"
     },
     "win": {
+      "icon": "desktop/build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -62,7 +70,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Yumerise"
+      "shortcutName": "Yumerise",
+      "installerIcon": "desktop/build/icon.ico",
+      "uninstallerIcon": "desktop/build/icon.ico",
+      "installerHeaderIcon": "desktop/build/icon.ico"
     },
     "mac": {
       "target": [

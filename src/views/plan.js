@@ -1,13 +1,16 @@
 /**
- * Plan screen — a day timeline of time blocks with day navigation, editing,
- * task linking, and Focus handoff. All records live in IndexedDB.
+ * Plan screen — flat hairline day timeline with day navigation, block editing,
+ * task linking, Focus handoff, inline validation, and confirmation dialogs.
  */
 
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { navigate } from '../core/router.js';
-import { pageHead, card } from '../ui/components.js';
-import { emptyState, loadingState, errorState, toast, openDialog, field, textInput, selectInput } from '../ui/kit.js';
+import { pageHead } from '../ui/components.js';
+import {
+  emptyState, loadingState, errorState, toast, openDialog, confirmDialog,
+  field, setFieldError, textInput, selectInput,
+} from '../ui/kit.js';
 import { listBlocks, listTasks, listSessions, addBlock, saveBlock, deleteBlock } from '../data/repositories.js';
 import * as timer from '../features/focus/timer.js';
 import {
@@ -43,7 +46,6 @@ export async function planView() {
     const taskById = new Map(tasks.map((t) => [t.id, t]));
     const dayBlocks = blocks.filter((b) => b.date === date);
 
-    // Aggregate recorded focus time by blockId (and separately by taskId) without double-counting.
     const focusByBlock = new Map();
     const focusByTask = new Map();
     const seenSessionIds = new Set();
@@ -69,48 +71,62 @@ export async function planView() {
     root.replaceChildren();
     root.appendChild(
       pageHead({
-        title: 'Plan',
+        title: 'Daily Plan',
         sub: dayBlocks.length
           ? `${dayBlocks.length} block${dayBlocks.length === 1 ? '' : 's'} planned${dayFocusedMin > 0 ? ` · ${formatDuration(dayFocusedMin)} focused` : ''}`
           : 'Nothing planned yet',
+        actions: [
+          h(
+            'button',
+            {
+              class: 'btn btn-secondary',
+              type: 'button',
+              'data-btn-id': 'plan-day',
+              'aria-label': 'Open daily planner',
+              onClick: () =>
+                openDailyPlanner({
+                  date,
+                  onSaved: async () => {
+                    await render();
+                    focusHeading();
+                  },
+                }),
+            },
+            icon('spark'),
+            'Daily planner'
+          ),
+          h('button', { class: 'btn btn-primary', type: 'button', 'data-btn-id': 'add-block', onClick: () => openBlockDialog() }, icon('plus'), 'Add block'),
+        ],
       })
     );
 
-    const isToday = date === todayLabel();
     root.appendChild(
       h(
         'div',
         { class: 'plan-daybar' },
         h(
           'button',
-          { class: 'icon-btn', 'aria-label': 'Previous day', onClick: () => { date = addDaysLabel(date, -1); renderRefocus('Previous day'); } },
+          {
+            type: 'button',
+            class: 'icon-btn bare',
+            'aria-label': 'Previous day',
+            onClick: () => { date = addDaysLabel(date, -1); renderRefocus('Previous day'); },
+          },
           icon('chevronLeft')
         ),
-        h(
-          'div',
-          { style: { textAlign: 'center' } },
-          h('p', { class: 'plan-date' }, isToday ? 'Today' : formatDateLong(date)),
-          // Full date subtitle only under "Today" — otherwise it repeated the
-          // identical string that the line above already shows.
-          h('p', { style: { fontSize: 'var(--text-xs)', color: 'var(--text-muted)' } }, isToday ? formatDateLong(date) : null)
-        ),
+        h('span', { class: 'plan-date' }, date === todayLabel() ? `Today · ${formatDateLong(date)}` : formatDateLong(date)),
         h(
           'button',
-          { class: 'icon-btn', 'aria-label': 'Next day', onClick: () => { date = addDaysLabel(date, 1); renderRefocus('Next day'); } },
+          {
+            type: 'button',
+            class: 'icon-btn bare',
+            'aria-label': 'Next day',
+            onClick: () => { date = addDaysLabel(date, 1); renderRefocus('Next day'); },
+          },
           icon('chevronRight')
         )
       )
     );
-
-    if (!isToday) {
-      root.appendChild(
-        h(
-          'div',
-          { style: { textAlign: 'center', marginBottom: 'var(--space-4)' } },
-          h('button', { class: 'btn btn-soft', 'aria-label': 'Back to today', onClick: () => { date = todayLabel(); renderRefocus('Back to today'); } }, 'Back to today')
-        )
-      );
-    }
 
     if (!dayBlocks.length) {
       root.appendChild(
@@ -119,6 +135,7 @@ export async function planView() {
           title: 'No blocks for this day',
           hint: 'Time blocks give your day shape. Add one to schedule work and link tasks.',
           actionLabel: 'Add a block',
+          actionBtnId: 'add-block',
           onAction: () => openBlockDialog(),
         })
       );
@@ -193,7 +210,8 @@ export async function planView() {
                   'button',
                   {
                     type: 'button',
-                    class: 'btn btn-soft block-focus-btn',
+                    class: 'btn btn-soft btn-sm',
+                    'data-btn-id': 'quick-focus',
                     'aria-label': `Start focus for “${block.title}”`,
                     onClick: () => {
                       const ok = timer.setTaskContext({
@@ -229,12 +247,18 @@ export async function planView() {
                     class: 'icon-btn bare',
                     'aria-label': `Remove “${block.title}”`,
                     onClick: async () => {
-                      if (!confirm(`Remove “${block.title}” from your plan?`)) return;
+                      const ok = await confirmDialog({
+                        title: 'Remove time block?',
+                        message: `Remove “${block.title}” from your plan? Linked tasks and recorded Focus sessions remain untouched.`,
+                        confirmLabel: 'Remove block',
+                        tone: 'danger',
+                      });
+                      if (!ok) return;
                       try {
                         await deleteBlock(block.id);
                         toast('Block removed', { type: 'success' });
                         await render();
-                        focusHeading(); // the remove button was just replaced
+                        focusHeading();
                       } catch (err) {
                         console.error(err);
                         toast('Could not remove the block', { type: 'error' });
@@ -248,46 +272,10 @@ export async function planView() {
           )
         );
       }
-      root.appendChild(card({ body: timeline }));
+      root.appendChild(timeline);
     }
-
-    root.appendChild(
-      h(
-        'div',
-        {
-          style: {
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: 'var(--space-2)',
-            justifyContent: 'center',
-            marginTop: 'var(--space-4)',
-          },
-        },
-        h(
-          'button',
-          {
-            class: 'btn btn-secondary',
-            type: 'button',
-            'aria-label': 'Open daily planner',
-            onClick: () =>
-              openDailyPlanner({
-                date,
-                onSaved: async () => {
-                  await render();
-                  focusHeading();
-                },
-              }),
-          },
-          icon('spark'),
-          'Daily planner'
-        ),
-        h('button', { class: 'btn btn-primary', type: 'button', onClick: () => openBlockDialog() }, icon('plus'), 'Add block')
-      )
-    );
   }
 
-  /* After a dialog closes and the page re-renders, the opener element is gone
-     and focus silently falls to <body>. Move it to the page heading instead. */
   function focusHeading() {
     const heading = root.querySelector('h1');
     if (!heading) return;
@@ -295,9 +283,6 @@ export async function planView() {
     heading.focus({ preventScroll: true });
   }
 
-  /* Re-render and return focus to a fixed-label control: the render replaces
-     the node that had focus, which would otherwise drop keyboard focus to
-     <body> on every day-step. */
   async function renderRefocus(label) {
     await render();
     const btn = root.querySelector(`[aria-label="${label}"]`);
@@ -312,6 +297,11 @@ export async function planView() {
     const blockDate = h('input', { class: 'input', type: 'date', value: block?.date || date });
     const start = h('input', { class: 'input', type: 'time', value: block?.startTime || '09:00', required: true });
     const end = h('input', { class: 'input', type: 'time', value: block?.endTime || '' });
+
+    title.addEventListener('input', () => { if (title.value.trim()) setFieldError(title, ''); });
+    blockDate.addEventListener('change', () => setFieldError(blockDate, ''));
+    start.addEventListener('change', () => { setFieldError(start, ''); setFieldError(end, ''); });
+    end.addEventListener('change', () => setFieldError(end, ''));
 
     const sortedTasks = [...tasks].sort((a, b) => {
       if (a.id === block?.linkedTaskId) return -1;
@@ -330,7 +320,7 @@ export async function planView() {
       })),
     ];
     const linkedSelect = selectInput(taskOptions);
-    const linkHint = h('p', { class: 'hint', style: { fontSize: 'var(--text-xs)', color: 'var(--text-muted)' } }, '');
+    const linkHint = h('p', { class: 'hint' }, '');
     let lastAutoTitle = '';
 
     function syncLinkHint() {
@@ -338,7 +328,7 @@ export async function planView() {
       if (!selected) {
         linkHint.textContent = tasks.length
           ? 'Optionally associate an existing task with this block.'
-          : 'No tasks available to link yet — create one in My Tasks.';
+          : 'No tasks available to link yet — create one in Tasks.';
         return;
       }
       linkHint.textContent = `${selected.priority} priority · ${selected.status === 'done' ? 'Completed' : 'Open'}${selected.date ? ` · ${formatDateShort(selected.date)}` : ''}`;
@@ -357,13 +347,8 @@ export async function planView() {
       {},
       field('Title', title),
       field('Date', blockDate),
-      h(
-        'div',
-        { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' } },
-        field('Start', start),
-        field('End (optional)', end)
-      ),
-      field('Linked task (optional)', linkedSelect),
+      h('div', { class: 'form-grid-2' }, field('Start', start), field('End (optional)', end)),
+      field('Linked task (optional)', linkedSelect, { hint: '' }),
       linkHint,
       field('Notes (optional)', description)
     );
@@ -373,29 +358,30 @@ export async function planView() {
       {
         type: 'button',
         class: 'btn btn-primary',
+        'data-btn-id': isEdit ? 'save' : 'add-block',
         onClick: async () => {
           const trimmed = title.value.trim();
           if (!trimmed) {
+            setFieldError(title, 'Enter a title for this block.');
             title.focus();
-            toast('A title is required', { type: 'error' });
             return;
           }
           if (!isValidDateLabel(blockDate.value)) {
+            setFieldError(blockDate, 'Choose a valid calendar date.');
             blockDate.focus();
-            toast('Choose a valid calendar date', { type: 'error' });
             return;
           }
           const startMin = timeToMinutes(start.value);
           if (startMin == null) {
+            setFieldError(start, 'Enter a valid start time.');
             start.focus();
-            toast('Start time must be a valid clock time', { type: 'error' });
             return;
           }
           if (end.value) {
             const endMin = timeToMinutes(end.value);
             if (endMin == null || endMin <= startMin) {
+              setFieldError(end, 'End time must be after start time.');
               end.focus();
-              toast('End time must be after start time', { type: 'error' });
               return;
             }
           }

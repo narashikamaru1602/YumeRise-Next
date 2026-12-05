@@ -1,7 +1,6 @@
 /**
- * Home screen — greeting, neutral stat row, today's tasks,
- * focus panel and the weekly focus chart. All values come from real stored
- * data (IndexedDB); when there is no data yet, honest empty states show.
+ * Home dashboard — calm workspace header, 3-metric KPI strip, today's tasks
+ * with quick Focus launch, live focus panel, and weekly chart.
  */
 
 import { h } from '../core/dom.js';
@@ -10,9 +9,9 @@ import { navigate, refresh } from '../core/router.js';
 import { greeting, statCard, taskItem, card, focusPanel } from '../ui/components.js';
 import { emptyState, loadingState, errorState, toast } from '../ui/kit.js';
 import { barChart } from '../ui/charts.js';
-import { listTasks, toggleTask, listSessions } from '../data/repositories.js';
+import { listTasks, toggleTask, toggleChecklistItem, listSessions } from '../data/repositories.js';
 import * as timer from '../features/focus/timer.js';
-import { todayLabel, formatDateLong, formatDuration, summarizeWeekSessions, summarizeTaskFocus } from '../core/utils.js';
+import { todayLabel, formatDateLong, formatDuration, summarizeWeekSessions, summarizeTaskFocus, timeToMinutes } from '../core/utils.js';
 
 export async function homeView() {
   const root = h('div', { class: 'page' });
@@ -35,6 +34,7 @@ export async function homeView() {
       const today = todayLabel();
       const todayTasks = tasks.filter((t) => t.date === today);
       const doneToday = todayTasks.filter((t) => t.status === 'done').length;
+      const openToday = todayTasks.length - doneToday;
       const taskFocusMap = summarizeTaskFocus(sessions);
 
       const {
@@ -45,11 +45,21 @@ export async function homeView() {
       } = summarizeWeekSessions(sessions, today);
 
       const completion = todayTasks.length ? (doneToday / todayTasks.length) * 100 : 0;
+      const summary = todayTasks.length
+        ? `${openToday} open task${openToday === 1 ? '' : 's'} today · ${formatDuration(todayMinutes)} focused`
+        : 'Clear priorities, steady focus.';
 
       root.replaceChildren();
 
       root.appendChild(
-        greeting({ name: '', dateLabel: formatDateLong(today) })
+        greeting({
+          dateLabel: formatDateLong(today),
+          summary,
+          actions: [
+            h('button', { type: 'button', class: 'btn btn-secondary', 'data-btn-id': 'plan-day', onClick: () => navigate('plan') }, icon('plan'), 'Plan day'),
+            h('button', { type: 'button', class: 'btn btn-primary', onClick: () => navigate('tasks') }, icon('tasks'), 'Open tasks'),
+          ],
+        })
       );
 
       root.appendChild(
@@ -57,27 +67,22 @@ export async function homeView() {
           'div',
           { class: 'stat-row', 'aria-label': 'Today overview' },
           statCard({
-            label: 'Tasks done',
+            label: 'Tasks done today',
             value: String(doneToday),
             small: `/ ${todayTasks.length}`,
-            meta: todayTasks.length ? `${Math.round(completion)}% completion` : 'Nothing scheduled yet',
+            meta: todayTasks.length ? `${Math.round(completion)}% complete` : 'No tasks scheduled today',
             progress: completion,
             tone: 'emerald',
           }),
           statCard({
             label: 'Focus today',
             value: formatDuration(todayMinutes),
-            meta: todayMinutes ? 'focused so far' : 'No focus yet',
+            meta: todayMinutes ? 'logged on this device' : 'No focus logged yet',
           }),
           statCard({
             label: 'This week',
             value: formatDuration(weekMinutes),
-            meta: 'focused so far',
-          }),
-          statCard({
-            label: 'Sessions',
-            value: String(weekSessionsCount),
-            meta: 'this week',
+            meta: `${weekSessionsCount} session${weekSessionsCount === 1 ? '' : 's'} this week`,
           })
         )
       );
@@ -86,20 +91,23 @@ export async function homeView() {
 
       /* ---- Left column: today's tasks ---- */
       const left = h('div', {});
-
       const todayList = h('ul', { class: 'task-list', role: 'list' });
       if (!todayTasks.length) {
         todayList.appendChild(
           h('li', {}, emptyState({
             iconName: 'tasks',
-            title: 'No tasks today',
-            hint: 'Add one task for today, or plan the week ahead.',
-            actionLabel: 'Add a task',
+            title: 'No tasks for today',
+            hint: 'Add a task for today or schedule a block in Daily Plan.',
+            actionLabel: 'Go to Tasks',
             onAction: () => navigate('tasks'),
           }))
         );
       } else {
-        for (const task of todayTasks.slice(0, 5)) {
+        for (const task of todayTasks.slice(0, 6)) {
+          const sMin = task.startTime ? timeToMinutes(task.startTime) : null;
+          const eMin = task.endTime ? timeToMinutes(task.endTime) : null;
+          const spanMin = sMin != null && eMin != null && eMin > sMin ? eMin - sMin : undefined;
+
           todayList.appendChild(
             taskItem(task, {
               showDate: false,
@@ -114,6 +122,28 @@ export async function homeView() {
                   toast('Could not update the task', { type: 'error' });
                 }
               },
+              onToggleChecklist: async (item, itemDone) => {
+                try {
+                  await toggleChecklistItem(task.id, item.id, itemDone);
+                  refresh();
+                } catch (err) {
+                  console.error(err);
+                  toast('Could not update checklist item', { type: 'error' });
+                }
+              },
+              onFocus: () => {
+                const ok = timer.setTaskContext({
+                  taskId: task.id,
+                  taskTitle: task.title,
+                  blockId: null,
+                  durationMin: spanMin,
+                });
+                if (!ok) {
+                  toast('Finish or reset your active Focus session before switching tasks.', { type: 'info' });
+                  return;
+                }
+                navigate('focus');
+              },
               onOpen: () => navigate('tasks'),
             })
           );
@@ -124,8 +154,7 @@ export async function homeView() {
         card({
           title: "Today's tasks",
           actions: [
-            h('button', { class: 'text-link', onClick: () => navigate('tasks') }, 'View all'),
-            h('button', { class: 'icon-btn bare', 'aria-label': 'Add task', onClick: () => navigate('tasks') }, icon('plus')),
+            h('button', { type: 'button', class: 'text-link', onClick: () => navigate('tasks') }, 'View all'),
           ],
           body: todayList,
         })
@@ -137,11 +166,8 @@ export async function homeView() {
 
       right.appendChild(
         focusPanel(timer.snapshot(), {
-          onStart: () => { timer.start(); },
-          onPause: () => { timer.pause(); },
-          // Re-render: the subscriber only reacts to running/finished changes,
-          // so without this the primary button kept saying "Resume" after a
-          // reset (focus view already re-rendered here).
+          onStart: () => timer.start(),
+          onPause: () => timer.pause(),
           onReset: () => { timer.reset(); render(); },
           onRetrySave: async () => {
             try {

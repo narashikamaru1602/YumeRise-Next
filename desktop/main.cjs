@@ -44,6 +44,9 @@ function securityContext() {
 
 function getIconPath() {
   const candidates = [
+    path.join(process.resourcesPath || '', 'icon.ico'),
+    path.join(__dirname, 'build', 'icon.ico'),
+    path.join(app.getAppPath(), 'desktop', 'build', 'icon.ico'),
     path.join(__dirname, 'icon.png'),
     path.join(__dirname, '../public/icon.png'),
     path.join(__dirname, '../public/icon.svg'),
@@ -64,7 +67,7 @@ function createWindow() {
     minWidth: 360,
     minHeight: 560,
     show: false,
-    backgroundColor: '#f4f7fb',
+    backgroundColor: '#f6f7f9',
     icon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -248,6 +251,10 @@ ipcMain.handle('desktop:notify', (event, payload) => {
   n.show();
   return true;
 });
+
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.yumerise.next');
+}
 
 registerSingleInstanceLifecycle(app, {
   onSecondInstance: () => {

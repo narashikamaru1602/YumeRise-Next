@@ -1,138 +1,206 @@
 /* ============================================================
-   YumeRise Next — Design tokens
-   The single visual source for the web/Capacitor client.
-
-   Palette authority: the YumeRise Next Exact Theme Color
-   Specification. Values are exact — do not approximate.
-
-   Modes: Light / Dark / System (data-theme on <html>).
-   Dark accents: Rose & Tan (default) / Graphite & Tan
-   (data-accent on <html>, applied only while dark; the
-   preference is always preserved).
+   YumeRise Next — Phase 3 Design Tokens
+   Three-layer architecture:
+     1. Primitive neutral & spatial scales
+     2. Semantic surfaces, text, borders, and status tokens
+     3. Accent variables (hydrated dynamically by core/theme.js)
    ============================================================ */
 
 :root {
   color-scheme: light;
 
-  /* ---- Light surfaces — Purple & Cool White ---- */
-  --bg: #f4f7fb;
-  --bg-elevated: #ffffff;
-  --sidebar-bg: #ffffff;
-  --surface: #ffffff;
-  --surface-elevated: #ffffff;
-  --surface-hover: #f8f9fc;
-  --surface-muted: #f1f4f9;
-  --surface-sunken: #edf1f7;
+  /* ---- Layer 1: Primitive Neutral Slate Scale ---- */
+  --raw-neutral-0: #ffffff;
+  --raw-neutral-25: #f9fafb;
+  --raw-neutral-50: #f6f7f9;
+  --raw-neutral-100: #f1f3f6;
+  --raw-neutral-150: #e8ecf1;
+  --raw-neutral-200: #e2e6ed;
+  --raw-neutral-250: #eef1f5;
+  --raw-neutral-300: #d0d7e2;
+  --raw-neutral-400: #858e9d;
+  --raw-neutral-500: #5f6978;
+  --raw-neutral-600: #4b5563;
+  --raw-neutral-700: #333b48;
+  --raw-neutral-800: #1b1f2a;
+  --raw-neutral-850: #14171f;
+  --raw-neutral-900: #111827;
+  --raw-neutral-950: #0c0e12;
 
-  --border: #e5e9f0;
-  --border-subtle: #e5e9f0; /* row dividers (same value in light) */
-  --border-strong: #d7dde8;
+  /* ---- Layer 2: Light Semantic Surfaces ---- */
+  --bg: var(--raw-neutral-50);
+  --workspace-bg: var(--bg);
+  --bg-elevated: var(--raw-neutral-0);
+  /* ---- Elevation (Gentle Layered Floating Shadows) ---- */
+  --shadow-xs: 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 4px 12px rgba(15, 23, 42, 0.07);
+  --shadow-card: 0 10px 28px -8px rgba(15, 23, 42, 0.10), 0 2px 6px -1px rgba(15, 23, 42, 0.05);
+  --shadow-dock: 0 12px 30px -6px rgba(15, 23, 42, 0.14);
+  --shadow-pop: 0 24px 52px -12px rgba(15, 23, 42, 0.22);
 
-  /* Spec card shadow, reference-2 layered form (soft lift on cards). */
-  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 12px 30px -20px rgba(16, 24, 40, 0.18);
-  --shadow-md: 0 4px 16px rgba(16, 24, 40, 0.08);
-  --shadow-nav: 0 -4px 24px rgba(0, 0, 0, 0.06);
-  --shadow-pop: 0 12px 40px -8px rgba(0, 0, 0, 0.18);
+  /* ---- Frosted Glass Surface ---- */
+  --surface: rgba(255, 255, 255, 0.84);
+  --surface-elevated: rgba(255, 255, 255, 0.92);
+  --surface-hover: rgba(249, 250, 251, 0.92);
+  --surface-muted: rgba(241, 243, 246, 0.82);
+  --surface-sunken: rgba(232, 236, 241, 0.85);
+  --input-bg: rgba(255, 255, 255, 0.90);
+  --panel-blur: blur(16px) saturate(135%);
+  --glass-bg: rgba(255, 255, 255, 0.82);
+  --glass-border: rgba(208, 215, 226, 0.85);
+  --glass-glow-border: var(--border);
+  --glass-glow-shadow: 0 0 0 0 transparent;
+  --glass-blur: blur(16px) saturate(140%);
 
-  /* Claymorphism: soft inner highlight + outer shadow, used only
-     on primary buttons and the focus ring where it aids depth. */
-  --clay-raised: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -1px 0 rgba(0, 0, 0, 0.06);
-  --clay-pressed: inset 0 2px 4px rgba(0, 0, 0, 0.12);
-
-  /* Home hero background (reference: soft white → lavender wash). */
-  --hero-bg: linear-gradient(100deg, #ffffff 30%, #f1ecff);
-
-  /* Focus Room card background (reference light). */
-  --focus-bg: linear-gradient(180deg, #f2eeff, #eae6fb 55%, #dce9ff);
-
-  /* Warm golden tan accent set (board light row + dark specs). */
-  --tan: #e9c46a;
-  --tan-soft: rgba(233, 196, 106, 0.15);
-  --tan-light: #f4d9a0;
-  --tan-deep: #d4a373;
-
-  /* Hero illustration colors (themed: warm sun + accent waves). */
-  --art-sun: #ffd9a0;
-  --art-sun-glow: #ffe3b3;
-
-  /* ---- Glass (used sparingly) ---- */
-  --glass-bg: rgba(255, 255, 255, 0.72);
-  --glass-border: rgba(229, 233, 240, 0.8);
-  --glass-blur: blur(16px) saturate(150%);
-
-  /* ---- Text (Slate scale) ---- */
-  --text: #1e293b;
-  --text-secondary: #64748b;
-  --text-muted: #94a3b8;
+  /* ---- Text (Verified >= 4.5:1 WCAG AA) ---- */
+  --text: var(--raw-neutral-900);
+  --text-secondary: var(--raw-neutral-600);
+  --text-muted: var(--raw-neutral-500);
   --text-faint: #cbd5e1;
-  --text-disabled: #94a3b8; /* disabled controls (light spec has no dedicated value; tertiary slate) */
-  --text-inverse: #ffffff;
+  --text-disabled: var(--raw-neutral-400);
+  --text-inverse: var(--raw-neutral-0);
+  --bg-text: var(--text);
+  --bg-text-secondary: var(--text-secondary);
+  --bg-text-muted: var(--text-muted);
+  --bg-heading: var(--bg-text);
+  --bg-heading-sm: var(--bg-text-muted);
+  --heading-color: var(--text);
 
-  /* ---- Accent — Primary Purple ---- */
-  --accent: #7c5cfc;
-  --accent-hover: #6d4ff0;
-  --accent-active: #6d4ff0;
+  /* ---- Sidebar & Topbar Roles (Slightly darker recessed navigation rail) ---- */
+  --sidebar-bg: rgba(232, 236, 243, 0.90);
+  --sidebar-border: rgba(15, 23, 42, 0.10);
+  --sidebar-shadow: 4px 0 22px -10px rgba(15, 23, 42, 0.12);
+  --sidebar-text: var(--text);
+  --sidebar-text-secondary: var(--text-secondary);
+  --sidebar-text-muted: var(--text-muted);
+  --sidebar-hover: rgba(15, 23, 42, 0.06);
+  --sidebar-active-bg: var(--accent-soft);
+  --sidebar-active-fg: var(--accent-ink);
+  --sidebar-indicator: var(--accent);
+
+  /* ---- Accent Defaults (Studio Indigo, overridden live by theme.js) ---- */
+  --accent: #5b47e6;
+  --accent-hover: #4e3bd4;
+  --accent-active: #4332be;
   --accent-contrast: #ffffff;
-  --accent-soft: #ede9fe;
-  --accent-mid: rgba(124, 92, 252, 0.16);
-  --accent-border: rgba(124, 92, 252, 0.28);
-  --accent-gradient: linear-gradient(135deg, #7c5cfc, #6d4ff0);
-  --accent-2: #a78bfa; /* gradient partner / planning lavender */
+  --accent-ink: #4f3ed6;
+  --accent-soft: rgba(91, 71, 230, 0.11);
+  --accent-mid: rgba(91, 71, 230, 0.18);
+  --accent-border: rgba(91, 71, 230, 0.28);
 
-  /* Progress bars: teal-green with rounded ends (reference order). */
-  --progress-fill: linear-gradient(90deg, #34d399, #10b981);
+  /* ---- Primary Action Button, Focus Ring & Visual Bubble Roles ---- */
+  --btn-primary-bg: var(--accent);
+  --btn-primary-fg: var(--accent-contrast);
+  --btn-primary-hover: var(--accent-hover);
+  --btn-primary-active: var(--accent-active);
+  --btn-primary-border: transparent;
+  --focus-ring-fill: var(--accent);
+  --focus-ring-track: rgba(91, 71, 230, 0.20);
+  --focus-ring-border: var(--border);
+  --focus-dial-bg: var(--surface);
+  --focus-dial-border: var(--border);
+  --focus-dial-text: var(--text);
+  --focus-dial-label: var(--text-muted);
+  --bubble-bg: var(--accent-soft);
+  --bubble-fg: var(--accent-ink);
+  --bubble-border: transparent;
+  --filter-active-bg: var(--accent-soft);
+  --filter-active-fg: var(--accent-ink);
+  --filter-active-border: var(--accent-border);
+  --banner-bg: var(--warning-soft);
+  --banner-fg: var(--text);
+  --banner-border: var(--warning-border);
+  --banner-icon: var(--warning-ink);
+  --settings-dot-bg: var(--accent);
+  --settings-dot-border: var(--border-strong);
 
-  /* ---- Category / semantic colors ---- */
-  --success: #10b981;          /* completed progress bars */
-  --success-soft: #d1fae5;
-  --emerald: #34d399;          /* work tag / mint */
-  --emerald-soft: rgba(52, 211, 153, 0.15);
-  --blue: #60a5fa;             /* personal tag / sky */
-  --blue-soft: rgba(96, 165, 250, 0.15);
-  --rose: #fb7185;             /* high priority / coral */
-  --rose-soft: rgba(251, 113, 133, 0.15);
-  --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.15);
-  --error: #f87171;
-  --error-soft: rgba(248, 113, 113, 0.15);
-  --warning: #fbbf24;
-  /* Spec palette: XP purple #8B5CF6. Stored as a token only — this app
-     deliberately has no XP features (spec: "Do not add XP features"). */
-  --xp-purple: #8b5cf6;
+  /* ---- Restrained Secondary Highlight (Palette-coordinated) ---- */
+  --secondary: #2563eb;
+  --secondary-ink: #1d4ed8;
+  --secondary-contrast: #ffffff;
+  --secondary-soft: rgba(37, 99, 235, 0.12);
+  --secondary-border: rgba(37, 99, 235, 0.28);
 
-  /* ---- Chart series ---- */
-  --chart-1: #7c5cfc;
-  --chart-2: #10b981;
-  --chart-3: #60a5fa;
-  --chart-4: #a78bfa;
-  --chart-track: var(--surface-muted);
+  /* ---- Semantic Status (Paired Foreground Ink + Soft Tint) ---- */
+  --success: #047857;
+  --success-ink: #047857;
+  --success-soft: #ecfdf5;
+  --success-border: rgba(4, 120, 87, 0.28);
 
-  /* ---- Typography ---- */
-  --font-display: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-  --font-body: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
+  --emerald: #047857;
+  --emerald-soft: #ecfdf5;
 
-  --text-xs: 0.75rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.9375rem;
-  --text-md: 1rem;
-  --text-lg: 1.125rem;
-  --text-xl: 1.375rem;
-  --text-2xl: 1.75rem;
-  --text-3xl: 1.875rem; /* page titles (reference 30px) */
-  --text-hero: 2.125rem; /* hero greeting (reference 34px) */
+  --blue: #1d4ed8;
+  --blue-soft: #eff6ff;
 
-  /* ---- Radii (cards 16–24px per spec) ---- */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
-  --radius-2xl: 24px;
-  --radius-full: 999px;
+  --warning: #b45309;
+  --warning-ink: #92400e;
+  --warning-soft: #fffbeb;
+  --warning-border: rgba(180, 83, 9, 0.30);
 
-  /* ---- Spacing scale (4px base) ---- */
+  --amber: #b45309;
+  --amber-soft: #fffbeb;
+
+  --danger: #be123c;
+  --danger-ink: #be123c;
+  --danger-soft: #fff1f2;
+  --danger-border: rgba(190, 18, 60, 0.32);
+
+  --rose: #be123c;
+  --rose-soft: #fff1f2;
+  --error: #be123c;
+  --error-soft: #fff1f2;
+
+  --tan: #b45309;
+  --tan-deep: #92400e;
+  --tan-soft: #fef3c7;
+
+  --progress-fill: var(--success);
+
+  /* ---- Charts ---- */
+  --chart-1: var(--accent);
+  --chart-2: #059669;
+  --chart-3: #2563eb;
+  --chart-4: #d97706;
+  --chart-track: var(--surface-sunken);
+  --accent-2: var(--chart-3);
+
+  /* ---- Typography (Offline System Stack) ---- */
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-body: 'Segoe UI Variable Text', 'Segoe UI Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem; /* 11px */
+  --text-xs: 0.75rem;    /* 12px */
+  --text-sm: 0.8125rem;  /* 13px */
+  --text-base: 0.875rem; /* 14px */
+  --text-md: 0.9375rem;  /* 15px */
+  --text-lg: 1rem;       /* 16px */
+  --text-xl: 1.375rem;   /* 22px */
+  --text-2xl: 1.5rem;    /* 24px */
+  --text-display: 2.5rem;/* 40px */
+
+  --border: var(--raw-neutral-200);
+  --border-subtle: var(--raw-neutral-250);
+  --border-strong: var(--raw-neutral-400);
+
+  /* ---- Radii (Extra-rounded soft bubble surfaces + panels + buttons) ---- */
+  --radius-xs: 8px;
+  --radius-sm: 14px;
+  --radius-input: 16px;
+  --radius-md: 22px;
+  --radius-lg: 26px;
+  --radius-card-sm: 24px;
+  --radius-panel: 28px;
+  --radius-dialog: 28px;
+  --radius-xl: 30px;
+  --radius-full: 9999px;
+  --btn-radius-primary: 18px;
+  --btn-radius-secondary: 16px;
+  --btn-radius-sm: 14px;
+  --btn-radius-icon: 16px;
+
+  /* ---- Spacing Scale (4px base) ---- */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -143,12 +211,18 @@
   --space-10: 40px;
   --space-12: 48px;
 
-  /* ---- Layout ---- */
+  /* ---- Control & Layout Geometry ---- */
+  --ctrl-sm: 32px;
+  --ctrl-md: 36px;
+  --ctrl-lg: 40px;
+  --tap: 36px;
   --sidebar-width: 248px;
-  --bottom-nav-height: 64px;
-  --topbar-height: 56px;
-  --content-max: 1180px;
-  --tap: 44px; /* minimum interactive target */
+  --sidebar-collapsed: 68px;
+  --topbar-height: 44px;
+  --content-narrow: 940px;
+  --content-standard: 1240px;
+  --content-wide: 1440px;
+  --content-max: 1480px;
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
@@ -156,132 +230,144 @@
   --safe-left: env(safe-area-inset-left, 0px);
 
   --dur-fast: 120ms;
-  --dur-mid: 200ms;
-  --ease: cubic-bezier(0.33, 1, 0.68, 1);
+  --dur-mid: 180ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* ============================================================
-   DARK — shared surfaces, text and semantics
-   (identical in both accent palettes)
+   DARK THEME
    ============================================================ */
 [data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #0b0d12;
-  --bg-elevated: #161922;
-  --sidebar-bg: #0f1117;
-  --surface: #161922;
-  --surface-elevated: #1e222d;
-  --surface-hover: #1b1f28;
-  --surface-muted: #1a1e27;
-  --surface-sunken: #12151d;
+  --bg: var(--raw-neutral-950);
+  --workspace-bg: var(--bg);
+  --bg-elevated: rgba(22, 26, 36, 0.90);
+  --surface: rgba(25, 30, 42, 0.78);
+  --surface-elevated: rgba(31, 37, 52, 0.92);
+  --surface-hover: rgba(34, 40, 56, 0.88);
+  --surface-muted: rgba(27, 31, 42, 0.75);
+  --surface-sunken: rgba(15, 18, 24, 0.82);
+  --input-bg: rgba(15, 18, 24, 0.72);
 
-  --border: #2a2e3b;
-  --border-subtle: #1f232e; /* spec: subtle dividers */
-  --border-strong: #3a3f4e;
+  --border: rgba(255, 255, 255, 0.11);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.24);
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 30px -18px rgba(0, 0, 0, 0.65);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
-  --shadow-nav: 0 -4px 24px rgba(0, 0, 0, 0.4);
-  --shadow-pop: 0 12px 40px -8px rgba(0, 0, 0, 0.7);
+  --shadow-xs: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 6px 14px rgba(0, 0, 0, 0.34);
+  --shadow-card: 0 12px 32px -8px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-dock: 0 12px 30px -4px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 24px 56px -12px rgba(0, 0, 0, 0.72);
 
-  --clay-raised: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.2);
-  --clay-pressed: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+  --glass-bg: rgba(20, 23, 31, 0.80);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-glow-border: var(--border);
+  --glass-glow-shadow: 0 0 0 0 transparent;
 
-  --glass-bg: rgba(22, 25, 34, 0.72);
-  --glass-border: #2a2e3b;
-  --glass-blur: blur(16px) saturate(130%);
+  --text: #f3f4f6;
+  --text-secondary: #a1a9b8;
+  --text-muted: #8a94a6;
+  --text-faint: #464e5e;
+  --text-disabled: #5b6373;
+  --text-inverse: #0c0e12;
+  --bg-text: var(--text);
+  --bg-text-secondary: var(--text-secondary);
+  --bg-text-muted: var(--text-muted);
+  --bg-heading: var(--bg-text);
+  --bg-heading-sm: var(--bg-text-muted);
+  --heading-color: var(--text);
 
-  /* Home hero + Focus Room backgrounds for dark; accent variants below. */
-  --hero-bg: linear-gradient(100deg, #161922 30%, #1e1b33);
-  --focus-bg: linear-gradient(180deg, #1c1a2e, #161922);
+  --sidebar-bg: rgba(7, 8, 12, 0.92);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-shadow: 6px 0 24px -8px rgba(0, 0, 0, 0.60);
+  --sidebar-text: var(--text);
+  --sidebar-text-secondary: var(--text-secondary);
+  --sidebar-text-muted: var(--text-muted);
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active-bg: var(--accent-soft);
+  --sidebar-active-fg: var(--accent-ink);
+  --sidebar-indicator: var(--accent);
 
-  /* Hero illustration: warm tan sun reads as dusk on dark surfaces. */
-  --art-sun: #e9c46a;
-  --art-sun-glow: rgba(233, 196, 106, 0.35);
+  /* Default Dark Accent (Studio Indigo — overridden dynamically by theme.js) */
+  --accent: #8b7eff;
+  --accent-hover: #9f94ff;
+  --accent-active: #b3abff;
+  --accent-contrast: #0c0e12;
+  --accent-ink: #a59bff;
+  --accent-soft: rgba(139, 126, 255, 0.14);
+  --accent-mid: rgba(139, 126, 255, 0.22);
+  --accent-border: rgba(139, 126, 255, 0.34);
 
-  --text: #f1f3f9;
-  --text-secondary: #a1a7b8;
-  --text-muted: #6b7285;
-  --text-faint: #4b5163;
-  --text-disabled: #4b5163; /* spec: Dark Disabled Text */
-  --text-inverse: #0b0d12;
+  --btn-primary-bg: var(--accent);
+  --btn-primary-fg: var(--accent-contrast);
+  --btn-primary-hover: var(--accent-hover);
+  --btn-primary-active: var(--accent-active);
+  --btn-primary-border: transparent;
+  --focus-ring-fill: var(--accent);
+  --focus-ring-track: rgba(139, 126, 255, 0.22);
+  --focus-ring-border: var(--border);
+  --focus-dial-bg: var(--surface);
+  --focus-dial-border: var(--border);
+  --focus-dial-text: var(--text);
+  --focus-dial-label: var(--text-muted);
+  --bubble-bg: var(--accent-soft);
+  --bubble-fg: var(--accent-ink);
+  --bubble-border: transparent;
+  --filter-active-bg: var(--accent-soft);
+  --filter-active-fg: var(--accent-ink);
+  --filter-active-border: var(--accent-border);
+  --banner-bg: var(--warning-soft);
+  --banner-fg: var(--text);
+  --banner-border: var(--warning-border);
+  --banner-icon: var(--warning-ink);
+  --settings-dot-bg: var(--accent);
+  --settings-dot-border: var(--border-strong);
 
-  /* Shared semantic colors */
+  --secondary: #60a5fa;
+  --secondary-ink: #60a5fa;
+  --secondary-contrast: #0c0e12;
+  --secondary-soft: rgba(96, 165, 250, 0.14);
+  --secondary-border: rgba(96, 165, 250, 0.30);
+
   --success: #34d399;
-  --success-soft: rgba(52, 211, 153, 0.15);
-  --error: #f87171;
-  --error-soft: rgba(248, 113, 113, 0.15);
-  --warning: #fbbf24;
-  --warning-soft: rgba(251, 191, 36, 0.15);
+  --success-ink: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --success-border: rgba(52, 211, 153, 0.30);
 
   --emerald: #34d399;
-  --emerald-soft: rgba(52, 211, 153, 0.15);
+  --emerald-soft: rgba(52, 211, 153, 0.14);
+
   --blue: #60a5fa;
-  --blue-soft: rgba(96, 165, 250, 0.15);
-  --rose: #fb7185;
-  --rose-soft: rgba(251, 113, 133, 0.15);
+  --blue-soft: rgba(96, 165, 250, 0.14);
+
+  --warning: #fbbf24;
+  --warning-ink: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --warning-border: rgba(251, 191, 36, 0.30);
+
   --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.15);
+  --amber-soft: rgba(251, 191, 36, 0.14);
 
-  --chart-track: var(--surface-muted);
+  --danger: #fb7185;
+  --danger-ink: #fb7185;
+  --danger-soft: rgba(251, 113, 133, 0.14);
+  --danger-border: rgba(251, 113, 133, 0.32);
 
-  /* Dark progress indicators follow the chosen accent. */
-  --progress-fill: var(--accent-gradient);
-}
-
-/* ============================================================
-   DARK ACCENT A — Rose Pink & Warm Golden Tan (DEFAULT)
-   Applied as the fallback for any dark render without an
-   explicit accent, and when data-accent="rose".
-   ============================================================ */
-[data-theme='dark'] {
-  --accent: #f9a8d4;
-  --accent-hover: #f472b6;
-  --accent-active: #f472b6;
-  --accent-contrast: #0b0d12;
-  --accent-soft: rgba(249, 168, 212, 0.15);
-  --accent-mid: rgba(249, 168, 212, 0.25);
-  --accent-border: rgba(249, 168, 212, 0.28);
-  --accent-gradient: linear-gradient(135deg, #f9a8d4, #f472b6);
-  --accent-2: #f472b6;
-
-  /* Rose-tinted hero and Focus Room backgrounds (reference). */
-  --hero-bg: linear-gradient(100deg, #161922 30%, #2a1b26);
-  --focus-bg: linear-gradient(180deg, #2a1b26, #161922);
+  --rose: #fb7185;
+  --rose-soft: rgba(251, 113, 133, 0.14);
+  --error: #fb7185;
+  --error-soft: rgba(251, 113, 133, 0.14);
 
   --tan: #e9c46a;
+  --tan-deep: #f4d9a0;
   --tan-soft: rgba(233, 196, 106, 0.15);
-  --tan-light: #f4d9a0;
-  --tan-deep: #d4a373;
 
-  --chart-1: #f9a8d4;
-  --chart-2: #e9c46a;
-  --chart-3: #f472b6;
-  --chart-4: #e9c46a;
-}
+  --progress-fill: var(--success);
 
-/* ============================================================
-   DARK ACCENT B — Graphite Grey & Warm Golden Tan
-   ============================================================ */
-[data-theme='dark'][data-accent='graphite'] {
-  --accent: #94a3b8;
-  --accent-hover: #cbd5e1;
-  --accent-active: #cbd5e1;
-  --accent-contrast: #0b0d12;
-  --accent-soft: rgba(148, 163, 184, 0.15);
-  --accent-mid: rgba(148, 163, 184, 0.25);
-  --accent-border: rgba(148, 163, 184, 0.28);
-  --accent-gradient: linear-gradient(135deg, #94a3b8, #cbd5e1);
-  --accent-2: #cbd5e1;
-
-  /* Graphite-tinted hero and Focus Room backgrounds (reference). */
-  --hero-bg: linear-gradient(100deg, #161922 30%, #1c2029);
-  --focus-bg: linear-gradient(180deg, #1c2029, #161922);
-
-  --chart-1: #94a3b8;
-  --chart-2: #e9c46a;
-  --chart-3: #cbd5e1;
-  --chart-4: #e9c46a;
+  --chart-1: var(--accent);
+  --chart-2: #34d399;
+  --chart-3: #60a5fa;
+  --chart-4: #fbbf24;
+  --chart-track: var(--surface-sunken);
 }

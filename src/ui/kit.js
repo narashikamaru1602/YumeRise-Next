@@ -1,6 +1,6 @@
 /**
- * Shared UI utilities: toasts, dialogs, and the empty/loading/error state
- * blocks used by every screen.
+ * Shared UI utilities: toasts, accessible dialogs, confirmations, form
+ * helpers with inline error support, and empty/loading/error state blocks.
  */
 
 import { h, mount } from '../core/dom.js';
@@ -27,15 +27,13 @@ export function toast(message, { type = 'info', timeout = 3200 } = {}) {
   el.appendChild(node);
   setTimeout(() => {
     node.style.opacity = '0';
-    node.style.transition = 'opacity 200ms';
-    setTimeout(() => node.remove(), 220);
+    node.style.transition = 'opacity 180ms';
+    setTimeout(() => node.remove(), 200);
   }, timeout);
 }
 
 /* ---------------- Dialog ---------------- */
 
-/* Closers for dialogs currently open. A route change closes them so a stale
-   modal can't sit over — and later write into — a different page's data. */
 const openClosers = new Set();
 
 export function closeOpenDialogs() {
@@ -49,27 +47,42 @@ export function closeOpenDialogs() {
 }
 
 /**
- * Open an accessible modal dialog. Content is built by the caller with h(),
- * so user data is never interpolated into HTML.
- * Returns { close } — the backdrop closes on Escape, backdrop click, or close().
+ * Open an accessible modal dialog with sticky header, scrollable body, and
+ * optional sticky footer actions. Supports size: 'sm' | 'md' | 'lg'.
  */
-export function openDialog({ title, content, actions, onClose }) {
+export function openDialog({ title, content, actions, size = 'md', onClose }) {
   const root = document.getElementById('dialog-root');
   const appRoot = document.getElementById('app');
   const previouslyFocused = document.activeElement;
   let closed = false;
 
+  const sizeClass = size === 'sm' ? 'dialog-sm' : size === 'lg' ? 'dialog-lg' : '';
+
+  const bodyEl =
+    content instanceof Node && content.classList?.contains('dialog-body')
+      ? content
+      : h('div', { class: 'dialog-body' }, content);
+
   const dialogEl = h(
     'div',
-    { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    {
+      class: `dialog ${sizeClass}`.trim(),
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': title,
+    },
     h(
       'div',
       { class: 'dialog-header' },
       h('h2', {}, title),
-      h('button', { class: 'icon-btn bare', 'aria-label': 'Close dialog', onClick: () => close() }, icon('close'))
+      h('button', { class: 'icon-btn bare', type: 'button', 'aria-label': 'Close dialog', onClick: () => close() }, icon('close'))
     ),
-    content
+    bodyEl
   );
+
+  if (actions) {
+    dialogEl.appendChild(h('div', { class: 'dialog-footer' }, actions));
+  }
 
   const backdrop = h('div', { class: 'dialog-backdrop' }, dialogEl);
 
@@ -79,14 +92,18 @@ export function openDialog({ title, content, actions, onClose }) {
     openClosers.delete(close);
     backdrop.remove();
     document.removeEventListener('keydown', onKeydown);
-    appRoot?.removeAttribute('inert');
-    if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+    if (openClosers.size === 0) {
+      appRoot?.removeAttribute('inert');
+    }
+    if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
       previouslyFocused.focus({ preventScroll: true });
     }
     if (typeof onClose === 'function') onClose(result);
   }
 
   function onKeydown(event) {
+    // Only the top-most dialog reacts to Escape / Tab trapping.
+    if (backdrop.nextElementSibling) return;
     if (event.key === 'Escape') {
       event.stopPropagation();
       close();
@@ -102,19 +119,60 @@ export function openDialog({ title, content, actions, onClose }) {
   });
   document.addEventListener('keydown', onKeydown);
 
-  if (actions) {
-    dialogEl.appendChild(actions);
-  }
-
   root.appendChild(backdrop);
-  // The rest of the app is inert while the modal is open: keyboard and screen
-  // reader users can't reach controls behind it (backdrop click still closes).
   appRoot?.setAttribute('inert', '');
   openClosers.add(close);
-  const focusable = dialogEl.querySelector('input, select, textarea, button:not([aria-label="Close dialog"])');
+
+  const focusable = dialogEl.querySelector(
+    'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), .dialog-footer button:not([disabled]), button:not([aria-label="Close dialog"]):not([disabled])'
+  );
   (focusable || dialogEl.querySelector('.icon-btn'))?.focus({ preventScroll: true });
 
   return { close, element: dialogEl };
+}
+
+/**
+ * In-app confirmation modal replacing native window.confirm().
+ * Resolves true when confirmed, false when cancelled or dismissed.
+ */
+export function confirmDialog({
+  title = 'Confirm action',
+  message = 'Are you sure you want to continue?',
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  tone = 'danger',
+} = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const cancelBtn = h(
+      'button',
+      { type: 'button', class: 'btn btn-secondary', onClick: () => { finish(false); dlg.close(false); } },
+      cancelLabel
+    );
+    const confirmBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: tone === 'danger' ? 'btn btn-danger-solid' : 'btn btn-primary',
+        onClick: () => { finish(true); dlg.close(true); },
+      },
+      confirmLabel
+    );
+
+    const dlg = openDialog({
+      title,
+      size: 'sm',
+      content: h('p', { class: 'confirm-message' }, message),
+      actions: h('div', { class: 'dialog-actions' }, cancelBtn, confirmBtn),
+      onClose: () => finish(false),
+    });
+  });
 }
 
 function trapFocus(event, containerEl) {
@@ -135,7 +193,7 @@ function trapFocus(event, containerEl) {
 
 /* ---------------- State blocks ---------------- */
 
-export function emptyState({ iconName = 'spark', title, hint, actionLabel, onAction }) {
+export function emptyState({ iconName = 'spark', title, hint, actionLabel, actionBtnId, onAction }) {
   return h(
     'div',
     { class: 'state-block' },
@@ -143,7 +201,16 @@ export function emptyState({ iconName = 'spark', title, hint, actionLabel, onAct
     h('h3', {}, title),
     hint ? h('p', {}, hint) : null,
     actionLabel && onAction
-      ? h('button', { class: 'btn btn-soft', onClick: onAction }, actionLabel)
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-soft',
+            ...(actionBtnId ? { 'data-btn-id': actionBtnId } : {}),
+            onClick: onAction,
+          },
+          actionLabel
+        )
       : null
   );
 }
@@ -152,7 +219,7 @@ export function loadingState(label = 'Loading…') {
   const block = h('div', { class: 'state-block', role: 'status', 'aria-live': 'polite' });
   for (let i = 0; i < 3; i += 1) {
     block.appendChild(
-      h('div', { class: 'skeleton', style: { width: '100%', maxWidth: '420px', height: i === 0 ? '64px' : '48px' } })
+      h('div', { class: 'skeleton', style: { width: '100%', maxWidth: '420px', height: i === 0 ? '56px' : '44px' } })
     );
   }
   block.appendChild(h('p', {}, label));
@@ -163,10 +230,10 @@ export function errorState(message, onRetry) {
   return h(
     'div',
     { class: 'state-block' },
-    h('div', { class: 'state-icon', style: { background: 'var(--error-soft)', color: 'var(--error)' } }, icon('warning')),
+    h('div', { class: 'state-icon is-danger' }, icon('warning')),
     h('h3', {}, 'Could not load'),
     h('p', {}, message || 'An unexpected error occurred. Your saved data is safe.'),
-    onRetry ? h('button', { class: 'btn btn-secondary', onClick: onRetry }, 'Try again') : null
+    onRetry ? h('button', { type: 'button', class: 'btn btn-secondary', onClick: onRetry }, 'Try again') : null
   );
 }
 
@@ -179,13 +246,42 @@ export function banner(text, { iconName = 'info' } = {}) {
 export function field(label, inputEl, { hint, id } = {}) {
   const inputId = id || `f-${Math.random().toString(36).slice(2, 8)}`;
   inputEl.id = inputId;
-  return h(
+  const errEl = h('span', { class: 'field-error', id: `${inputId}-err`, role: 'alert', hidden: true });
+  const hintEl = hint ? h('span', { class: 'hint', id: `${inputId}-hint` }, hint) : null;
+  if (hintEl) inputEl.setAttribute('aria-describedby', hintEl.id);
+
+  const wrap = h(
     'div',
     { class: 'field' },
     h('label', { for: inputId }, label),
     inputEl,
-    hint ? h('span', { class: 'hint' }, hint) : null
+    errEl,
+    hintEl
   );
+  wrap._input = inputEl;
+  wrap._errEl = errEl;
+  wrap._hintEl = hintEl;
+  return wrap;
+}
+
+export function setFieldError(inputEl, message) {
+  const wrap = inputEl?.closest?.('.field');
+  if (!inputEl || !wrap || !wrap._errEl) return;
+  if (message) {
+    inputEl.classList.add('is-invalid');
+    inputEl.setAttribute('aria-invalid', 'true');
+    wrap._errEl.textContent = message;
+    wrap._errEl.hidden = false;
+    const ids = wrap._hintEl ? `${wrap._errEl.id} ${wrap._hintEl.id}` : wrap._errEl.id;
+    inputEl.setAttribute('aria-describedby', ids);
+  } else {
+    inputEl.classList.remove('is-invalid');
+    inputEl.removeAttribute('aria-invalid');
+    wrap._errEl.textContent = '';
+    wrap._errEl.hidden = true;
+    if (wrap._hintEl) inputEl.setAttribute('aria-describedby', wrap._hintEl.id);
+    else inputEl.removeAttribute('aria-describedby');
+  }
 }
 
 export function textInput(props = {}) {
@@ -228,8 +324,6 @@ export function segmented(options, { value, onChange, label }) {
     group.appendChild(btn);
   }
 
-  // Radio groups are arrow-key navigable per the APG; previously only Tab
-  // worked, so keyboard users had to tab through every segment.
   group.addEventListener('keydown', (event) => {
     if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
     const buttons = [...group.children];

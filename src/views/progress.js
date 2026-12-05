@@ -29,7 +29,7 @@ const C = {
   primary: 'var(--chart-1)',     // accent series (purple / rose / graphite)
   prev: 'var(--text-faint)',     // previous-period bars
   prevLine: 'var(--text-muted)', // previous-period line
-  planned: 'var(--accent-2)',    // muted planned series
+  planned: 'var(--chart-3)',   // secondary planned series
   secondary: 'var(--chart-2)',   // green (light) / tan (dark) contrast series
   High: 'var(--rose)',
   Medium: 'var(--amber)',

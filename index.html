@@ -4,25 +4,40 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f4f7fb" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)" />
-    <meta name="description" content="YumeRise Next — a calm, offline-first productivity app for tasks, planning, focus sessions and honest progress." />
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0e12" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="YumeRise Next — a calm, local-first productivity app for tasks, planning, focus sessions and honest progress." />
     <title>YumeRise Next</title>
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <script>
-      // Apply the persisted theme + dark accent before first paint to avoid a flash.
+      // Apply persisted theme, palette, accent, and button overrides before first paint.
       try {
         var t = localStorage.getItem('yrn.theme');
         if (t !== 'light' && t !== 'dark') {
           t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         }
-        document.documentElement.dataset.theme = t;
+        var root = document.documentElement;
+        root.dataset.theme = t;
+        var p = localStorage.getItem('yrn.palette');
+        var knownPal = ['default', 'dusty-purple', 'forest-cream', 'navy-sand'];
+        if (knownPal.indexOf(p) === -1) p = 'default';
+        root.dataset.palette = p;
         var a = localStorage.getItem('yrn.accent');
-        document.documentElement.dataset.accent = a === 'graphite' ? 'graphite' : 'rose';
+        var known = ['indigo', 'teal', 'cobalt', 'rose', 'amber', 'graphite', 'custom', 'palette'];
+        if (known.indexOf(a) === -1) a = p !== 'default' ? 'palette' : 'indigo';
+        root.dataset.accent = a;
+        var cachedFull = localStorage.getItem('yrn.themeVarsCache.' + t);
+        var cachedAccent = localStorage.getItem('yrn.accentCache.' + t);
+        var payload = cachedFull || cachedAccent;
+        if (payload) {
+          var vars = JSON.parse(payload);
+          for (var k in vars) root.style.setProperty(k, vars[k]);
+        }
       } catch (e) {
         document.documentElement.dataset.theme = 'light';
-        document.documentElement.dataset.accent = 'rose';
+        document.documentElement.dataset.palette = 'default';
+        document.documentElement.dataset.accent = 'indigo';
       }
     </script>
   </head>
@@ -32,7 +47,7 @@
     <noscript>
       <div class="state-block" style="padding: 32px 16px; text-align: center">
         <h1>JavaScript is required</h1>
-        <p>YumeRise Next stores your tasks, goals and focus sessions locally and needs JavaScript to run. Please enable it and reload.</p>
+        <p>YumeRise Next stores your tasks, plans and focus sessions locally and needs JavaScript to run. Please enable it and reload.</p>
       </div>
     </noscript>
 

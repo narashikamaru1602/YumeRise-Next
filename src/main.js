@@ -1,9 +1,9 @@
 /**
  * YumeRise Next — application entry point.
  *
- * Builds the responsive shell (sidebar on desktop, bottom nav on mobile),
- * wires the hash router, theme, and native bridge. Everything renders from
- * real local data; there is no hardcoded sample content.
+ * Builds the Soft Minimal collapsible left sidebar shell (248px expanded,
+ * 68px collapsed, state persisted locally) paired with a slim top utility
+ * bar, wires the hash router, theme engine, keyboard shortcuts, and bridge.
  */
 
 import './styles/tokens.css';
@@ -28,164 +28,222 @@ import { settingsView } from './views/settings.js';
 
 /* ---------------- Navigation model ---------------- */
 
-const PRIMARY = [
-  { key: 'home', label: 'Home', shortLabel: 'Home', iconName: 'home' },
-  { key: 'tasks', label: 'My Tasks', shortLabel: 'Tasks', iconName: 'tasks' },
-  { key: 'plan', label: 'Plan', shortLabel: 'Plan', iconName: 'plan' },
-  { key: 'focus', label: 'Focus', shortLabel: 'Focus', iconName: 'focus' },
-  { key: 'progress', label: 'Progress', shortLabel: 'Stats', iconName: 'progress' },
+const SIDEBAR_KEY = 'yrn.sidebarCollapsed';
+
+const NAV_SECTIONS = [
+  {
+    label: 'Workspace',
+    items: [
+      { key: 'home', label: 'Home', iconName: 'home', shortcut: '1' },
+      { key: 'tasks', label: 'Tasks', iconName: 'tasks', shortcut: '2' },
+      { key: 'plan', label: 'Daily Plan', iconName: 'plan', shortcut: '3' },
+      { key: 'focus', label: 'Focus', iconName: 'focus', shortcut: '4' },
+    ],
+  },
+  {
+    label: 'Insights',
+    items: [
+      { key: 'progress', label: 'Progress', iconName: 'progress', shortcut: '5' },
+    ],
+  },
 ];
 
-// Bottom nav mirrors the 5 primary destinations cleanly without Goals.
-const BOTTOM = PRIMARY;
+const ROUTE_TITLES = new Map([
+  ['home', 'Home'],
+  ['tasks', 'Tasks'],
+  ['plan', 'Daily Plan'],
+  ['focus', 'Focus'],
+  ['progress', 'Progress'],
+  ['settings', 'Settings'],
+]);
 
-/* ---------------- Theme button ---------------- */
+const SHORTCUT_ROUTES = new Map([
+  ['1', 'home'],
+  ['2', 'tasks'],
+  ['3', 'plan'],
+  ['4', 'focus'],
+  ['5', 'progress'],
+  ['6', 'settings'],
+]);
 
-function themeButton({ bare = false } = {}) {
-  const btn = h(
-    'button',
-    {
-      class: bare ? 'icon-btn bare' : 'icon-btn',
-      'aria-label': `Switch to ${getApplied() === 'dark' ? 'light' : 'dark'} theme`,
-      onClick: () => {
-        toggleTheme();
-        syncThemeButtons();
-      },
-    }
-  );
-  btn.classList.add('theme-toggle');
-  btn.appendChild(icon(getApplied() === 'dark' ? 'sun' : 'moon'));
-  return btn;
+function readSidebarCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
-const themeButtons = new Set();
-function syncThemeButtons() {
-  for (const btn of themeButtons) {
-    const next = getApplied() === 'dark' ? 'sun' : 'moon';
-    btn.setAttribute('aria-label', `Switch to ${getApplied() === 'dark' ? 'light' : 'dark'} theme`);
-    btn.replaceChildren(icon(next));
+function writeSidebarCollapsed(collapsed) {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0');
+  } catch {
+    /* ignore storage failures */
   }
+}
+
+/* ---------------- Theme utility button ---------------- */
+
+function createThemeButton() {
+  const isDark = getApplied() === 'dark';
+  return h(
+    'button',
+    {
+      class: 'utility-btn theme-toggle',
+      type: 'button',
+      'aria-label': `Switch to ${isDark ? 'light' : 'dark'} theme`,
+      title: `Switch to ${isDark ? 'light' : 'dark'} theme`,
+      onClick: () => toggleTheme(),
+    },
+    icon(isDark ? 'sun' : 'moon')
+  );
+}
+
+function syncThemeButton(btn) {
+  if (!btn) return;
+  const isDark = getApplied() === 'dark';
+  const label = `Switch to ${isDark ? 'light' : 'dark'} theme`;
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('title', label);
+  btn.replaceChildren(icon(isDark ? 'sun' : 'moon'));
 }
 
 /* ---------------- Shell ---------------- */
 
 function buildShell() {
-  const sidebarNav = h('nav', { class: 'sidebar-nav', 'aria-label': 'Primary' });
-  const bottomNav = h('nav', { class: 'bottom-nav', 'aria-label': 'Primary' });
-  const viewMount = h('main', { class: 'view-mount', id: 'main-content', tabindex: '-1' });
+  let collapsed = readSidebarCollapsed();
 
+  const viewMount = h('main', { class: 'view-mount', id: 'main-content', tabindex: '-1' });
   const navButtons = new Map();
 
-  for (const item of PRIMARY) {
+  function makeNavButton(item) {
     const btn = h(
       'button',
       {
         class: 'nav-item',
         type: 'button',
+        'aria-label': item.label,
+        title: `${item.label} (Ctrl+${item.shortcut})`,
+        'data-tooltip': item.label,
         onClick: () => navigate(item.key),
       },
       h('span', { class: 'nav-icon' }, icon(item.iconName)),
-      h('span', {}, item.label)
+      h('span', { class: 'nav-label' }, item.label)
     );
     btn.dataset.navKey = item.key;
-    sidebarNav.appendChild(btn);
     navButtons.set(item.key, btn);
+    return btn;
   }
 
-  for (const item of BOTTOM) {
-    const btn = h(
-      'button',
-      {
-        class: 'bottom-nav-item',
-        type: 'button',
-        onClick: () => navigate(item.key),
-      },
-      h('span', { class: 'nav-icon' }, icon(item.iconName)),
-      h('span', { class: 'nav-label' }, item.shortLabel)
+  const sidebarNav = h('nav', { class: 'sidebar-nav', 'aria-label': 'Primary' });
+  for (const section of NAV_SECTIONS) {
+    const group = h(
+      'div',
+      { class: 'nav-group', role: 'group', 'aria-label': section.label },
+      h('p', { class: 'nav-group-label' }, section.label),
+      ...section.items.map(makeNavButton)
     );
-    btn.dataset.navKey = `bottom-${item.key}`;
-    bottomNav.appendChild(btn);
-    navButtons.set(`bottom-${item.key}`, btn);
+    sidebarNav.appendChild(group);
   }
 
+  const settingsItem = { key: 'settings', label: 'Settings', iconName: 'settings', shortcut: '6' };
   const sidebarFooter = h(
     'div',
     { class: 'sidebar-footer' },
-    (() => {
-      const settingsBtn = h(
-        'button',
-        { class: 'nav-item', type: 'button', onClick: () => navigate('settings') },
-        h('span', { class: 'nav-icon' }, icon('settings')),
-        h('span', {}, 'Settings')
-      );
-      settingsBtn.dataset.navKey = 'settings';
-      navButtons.set('settings', settingsBtn);
-      return settingsBtn;
-    })()
+    makeNavButton(settingsItem)
   );
 
-  const topbarTheme = themeButton();
-  themeButtons.add(topbarTheme);
-
-  const topbar = h(
-    'header',
-    { class: 'topbar' },
-    h(
-      'div',
-      { class: 'topbar-brand' },
-      h('span', { class: 'logo-mark', 'aria-hidden': 'true', html: brandLogo('top') }),
-      h('span', {}, 'YumeRise')
-    ),
-    h(
-      'div',
-      { class: 'topbar-actions' },
-      topbarTheme,
-      (() => {
-        const settingsBtn = h(
-          'button',
-          { class: 'icon-btn', 'aria-label': 'Settings', onClick: () => navigate('settings') },
-          icon('settings')
-        );
-        return settingsBtn;
-      })()
-    )
+  const brandBtn = h(
+    'button',
+    {
+      class: 'sidebar-brand',
+      type: 'button',
+      'aria-label': 'YumeRise Next — Go to Home',
+      title: 'YumeRise Next',
+      onClick: () => navigate('home'),
+    },
+    h('span', { class: 'logo-mark', 'aria-hidden': 'true', html: brandLogo('side') }),
+    h('span', { class: 'brand-name' }, 'YumeRise')
   );
 
   const sidebar = h(
     'aside',
-    { class: 'sidebar', 'aria-label': 'Sidebar' },
-    h(
-      'div',
-      { class: 'sidebar-brand' },
-      h('span', { class: 'logo-mark', 'aria-hidden': 'true', html: brandLogo('side') }),
-      h('span', {}, 'YumeRise Next')
-    ),
+    { class: 'sidebar', 'aria-label': 'Application sidebar' },
+    h('div', { class: 'sidebar-header' }, brandBtn),
     sidebarNav,
     sidebarFooter
   );
 
+  const routeBadge = h('span', { class: 'topbar-route' }, 'Home');
+  const toggleBtn = h(
+    'button',
+    {
+      class: 'utility-btn sidebar-toggle',
+      type: 'button',
+      'aria-label': collapsed ? 'Expand sidebar' : 'Collapse sidebar',
+      'aria-expanded': String(!collapsed),
+      title: collapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)',
+      onClick: () => setCollapsed(!collapsed),
+    },
+    icon('panelLeft')
+  );
+
+  const themeBtn = createThemeButton();
+
+  const topbar = h(
+    'header',
+    { class: 'topbar' },
+    h('div', { class: 'topbar-left' }, toggleBtn, routeBadge),
+    h('div', { class: 'topbar-actions' }, themeBtn)
+  );
+
   const main = h('div', { class: 'main' }, topbar, viewMount);
-  const app = h('div', { class: 'app' }, sidebar, main, bottomNav);
+  const app = h('div', { class: `app ${collapsed ? 'is-collapsed' : ''}`.trim() }, sidebar, main);
+
+  function setCollapsed(next) {
+    collapsed = Boolean(next);
+    app.classList.toggle('is-collapsed', collapsed);
+    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    toggleBtn.setAttribute('aria-label', label);
+    toggleBtn.setAttribute('title', `${label} (Ctrl+B)`);
+    writeSidebarCollapsed(collapsed);
+  }
 
   registerNavListener((active) => {
+    routeBadge.textContent = ROUTE_TITLES.get(active) || 'Home';
     for (const [key, btn] of navButtons) {
-      const isActive = key === active || key === `bottom-${active}`;
+      const isActive = key === active;
       btn.classList.toggle('active', isActive);
       if (isActive) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
     }
   });
 
-  return { app, viewMount };
+  // Keyboard shortcuts: Ctrl+1..6 views, Ctrl+B toggle sidebar (ignored in text fields/modals).
+  window.addEventListener('keydown', (event) => {
+    if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (app.hasAttribute('inert')) return;
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+    if (event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      setCollapsed(!collapsed);
+      return;
+    }
+    const routeKey = SHORTCUT_ROUTES.get(event.key);
+    if (!routeKey) return;
+    event.preventDefault();
+    navigate(routeKey);
+  });
+
+  return { app, viewMount, themeBtn };
 }
 
 /* ---------------- Boot ---------------- */
 
 async function boot() {
   initTheme();
-  // Keep the topbar toggle's icon/label correct when the theme changes
-  // anywhere else (Settings mode/accent controls, OS switch in System mode).
-  onThemeChange(() => syncThemeButtons());
   initNative();
 
   route('home', homeView);
@@ -195,7 +253,9 @@ async function boot() {
   route('progress', progressView);
   route('settings', settingsView);
 
-  const { app, viewMount } = buildShell();
+  const { app, viewMount, themeBtn } = buildShell();
+  onThemeChange(() => syncThemeButton(themeBtn));
+
   const root = must('#app');
   root.replaceChildren(app);
   root.setAttribute('aria-busy', 'false');
@@ -208,7 +268,6 @@ boot().catch((err) => {
   const root = document.getElementById('app');
   if (root) {
     root.innerHTML = '';
-    // Never leave aria-busy="true": AT would report a permanent loading state.
     root.setAttribute('aria-busy', 'false');
     const msg = document.createElement('div');
     msg.className = 'state-block';

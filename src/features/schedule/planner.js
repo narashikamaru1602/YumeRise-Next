@@ -4,7 +4,7 @@
 
 import { h } from '../../core/dom.js';
 import { icon } from '../../core/icons.js';
-import { openDialog, toast, field, textInput, selectInput } from '../../ui/kit.js';
+import { openDialog, confirmDialog, toast, field, textInput, selectInput } from '../../ui/kit.js';
 import { todayLabel, formatDateLong } from '../../core/utils.js';
 import { refresh } from '../../core/router.js';
 import { defaultOptionsForDate } from '../../data/schedule/defaults.js';
@@ -44,12 +44,15 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
     return { date: state.options.date, tasks, blocks };
   }
 
-  function generate({ replace = true } = {}) {
+  async function generate({ replace = true } = {}) {
     if (state.items.length && !replace) return;
     if (state.items.length && replace) {
-      const ok = window.confirm(
-        'Replace the current proposal with a newly generated schedule? Your edits on this screen will be lost.'
-      );
+      const ok = await confirmDialog({
+        title: 'Regenerate schedule?',
+        message: 'Replace the current proposal with a newly generated schedule? Unsaved edits in this dialog will be lost.',
+        confirmLabel: 'Regenerate',
+        tone: 'danger',
+      });
       if (!ok) return;
     }
     const result = generateDailySchedule(state.options);
@@ -133,26 +136,28 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
     if (!bodyEl) return;
     bodyEl.replaceChildren();
 
-    /* Options */
-    const optCard = h('div', { class: 'card', style: { marginBottom: 'var(--space-4)' } });
-    optCard.appendChild(h('p', { class: 'card-title' }, 'Day settings'));
-    optCard.appendChild(
-      h('p', { style: { fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginBottom: 'var(--space-3)' } }, formatDateLong(state.options.date))
-    );
-
     const dateInput = textInput({
       type: 'date',
       value: state.options.date,
       onChange: (e) => {
-        const v = e.target.value;
-        if (!v) return;
-        const keepToggles = { ...state.options };
-        state.options = { ...defaultOptionsForDate(v), hasSchool: keepToggles.hasSchool, hasCoaching: keepToggles.hasCoaching, includeStrength: keepToggles.includeStrength, includeVolleyball: keepToggles.includeVolleyball, includePython: keepToggles.includePython, includeJapanese: keepToggles.includeJapanese, includeMinecraft: keepToggles.includeMinecraft, includeYumerise: keepToggles.includeYumerise, sleepTarget: keepToggles.sleepTarget };
+        const v = e.target.value || todayLabel();
+        const keepToggles = state.options;
+        state.options = {
+          ...defaultOptionsForDate(v),
+          hasSchool: keepToggles.hasSchool,
+          hasCoaching: keepToggles.hasCoaching,
+          includeStrength: keepToggles.includeStrength,
+          includeVolleyball: keepToggles.includeVolleyball,
+          includePython: keepToggles.includePython,
+          includeJapanese: keepToggles.includeJapanese,
+          includeMinecraft: keepToggles.includeMinecraft,
+          includeYumerise: keepToggles.includeYumerise,
+          sleepTarget: keepToggles.sleepTarget,
+        };
         state.options.date = v;
         renderBody();
       },
     });
-    optCard.appendChild(field('Date', dateInput));
 
     const toggles = [
       ['hasSchool', 'School day (~7:00–15:00)'],
@@ -164,7 +169,7 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
       ['includeYumerise', 'YumeRise plan tomorrow (30m)'],
       ['includeMinecraft', 'Minecraft reward (up to 60m)'],
     ];
-    const toggleList = h('div', { class: 'stack', style: { gap: 'var(--space-2)', marginTop: 'var(--space-3)' } });
+    const toggleList = h('div', { class: 'planner-options' });
     for (const [key, label] of toggles) {
       const id = `planner-${key}`;
       const input = h('input', {
@@ -175,11 +180,8 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
           state.options[key] = e.target.checked;
         },
       });
-      toggleList.appendChild(
-        h('label', { class: 'check-row', style: { display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: 'var(--text-sm)' } }, input, label)
-      );
+      toggleList.appendChild(h('label', { class: 'planner-check-row', for: id }, input, label));
     }
-    optCard.appendChild(toggleList);
 
     const sleepInput = textInput({
       type: 'time',
@@ -188,44 +190,46 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
         state.options.sleepTarget = e.target.value || '23:00';
       },
     });
-    optCard.appendChild(field('Sleep target', sleepInput));
 
-    const genRow = h(
+    const optCard = h(
       'div',
-      { class: 'row', style: { gap: 'var(--space-2)', marginTop: 'var(--space-4)', flexWrap: 'wrap' } },
+      { class: 'card' },
+      h('div', { class: 'card-header' }, h('h2', {}, formatDateLong(state.options.date))),
+      h('div', { class: 'form-grid-2' }, field('Date', dateInput), field('Sleep target', sleepInput)),
+      toggleList,
       h(
-        'button',
-        {
-          class: 'btn btn-primary',
-          type: 'button',
-          onClick: () => generate({ replace: true }),
-        },
-        icon('spark'),
-        state.items.length ? 'Regenerate' : 'Generate schedule'
-      ),
-      h(
-        'button',
-        { class: 'btn btn-soft', type: 'button', onClick: addBlankItem },
-        icon('plus'),
-        'Add item'
+        'div',
+        { class: 'planner-gen-row' },
+        h(
+          'button',
+          {
+            class: 'btn btn-primary',
+            type: 'button',
+            'data-btn-id': 'plan-day',
+            onClick: () => generate({ replace: true }),
+          },
+          icon('spark'),
+          state.items.length ? 'Regenerate' : 'Generate schedule'
+        ),
+        h(
+          'button',
+          { class: 'btn btn-soft', type: 'button', onClick: addBlankItem },
+          icon('plus'),
+          'Add item'
+        )
       )
     );
-    optCard.appendChild(genRow);
     bodyEl.appendChild(optCard);
 
     if (state.notes.length) {
       bodyEl.appendChild(
-        h(
-          'div',
-          { class: 'card', style: { marginBottom: 'var(--space-4)', fontSize: 'var(--text-sm)', color: 'var(--text-muted)' } },
-          ...state.notes.map((n) => h('p', {}, n))
-        )
+        h('div', { class: 'card planner-notes' }, ...state.notes.map((n) => h('p', {}, n)))
       );
     }
 
     if (state.error) {
       bodyEl.appendChild(
-        h('div', { class: 'card', style: { marginBottom: 'var(--space-4)', color: 'var(--danger, #c44)' } }, h('p', {}, state.error))
+        h('div', { class: 'card planner-error', role: 'alert' }, h('p', {}, state.error))
       );
     }
 
@@ -233,16 +237,15 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
       bodyEl.appendChild(
         h(
           'div',
-          { class: 'empty-state', style: { textAlign: 'center', padding: 'var(--space-6)' } },
-          h('p', {}, 'Generate a schedule for this day, then review and edit before saving.')
+          { class: 'state-block' },
+          h('p', {}, 'Generate a schedule for this day, then review and edit items before saving.')
         )
       );
       return;
     }
 
-    const list = h('div', { class: 'stack', style: { gap: 'var(--space-3)' } });
+    const list = h('div', { class: 'planner-item-list' });
     state.items.forEach((item, index) => {
-      const card = h('div', { class: 'card block-card', style: { display: 'grid', gap: 'var(--space-2)' } });
       const titleIn = textInput({
         value: item.title,
         onChange: (e) => updateItem(index, { title: e.target.value }),
@@ -268,70 +271,60 @@ export function openDailyPlanner({ date: initialDate, onSaved } = {}) {
           { value: 'Medium', label: 'Medium', selected: pri === 'Medium' },
           { value: 'High', label: 'High', selected: pri === 'High' },
         ],
-        {
-          onChange: (e) => updateItem(index, { priority: e.target.value }),
-        }
+        { onChange: (e) => updateItem(index, { priority: e.target.value }) }
       );
-      card.appendChild(field('Title', titleIn));
-      card.appendChild(field('Description', descIn));
-      card.appendChild(
+
+      list.appendChild(
         h(
           'div',
-          { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-2)' } },
-          field('Start', startIn),
-          field('End', endIn)
+          { class: 'card planner-item-card' },
+          field('Title', titleIn),
+          field('Description', descIn),
+          h('div', { class: 'form-grid-2' }, field('Start', startIn), field('End', endIn)),
+          field('Priority', priIn),
+          h(
+            'div',
+            {},
+            h(
+              'button',
+              { class: 'btn btn-danger btn-sm', type: 'button', onClick: () => removeItem(index) },
+              icon('trash'),
+              'Remove'
+            )
+          )
         )
       );
-      card.appendChild(field('Priority', priIn));
-      card.appendChild(
-        h(
-          'button',
-          {
-            class: 'btn btn-soft',
-            type: 'button',
-            style: { justifySelf: 'start' },
-            onClick: () => removeItem(index),
-          },
-          icon('trash'),
-          'Remove'
-        )
-      );
-      list.appendChild(card);
     });
     bodyEl.appendChild(list);
+  }
 
-    const actions = h(
+  bodyEl = h('div', { class: 'dialog-body' });
+  renderBody();
+
+  dialog = openDialog({
+    title: 'Daily planner',
+    size: 'lg',
+    content: bodyEl,
+    actions: h(
       'div',
-      {
-        class: 'row',
-        style: { gap: 'var(--space-2)', marginTop: 'var(--space-5)', flexWrap: 'wrap', position: 'sticky', bottom: 0, paddingTop: 'var(--space-3)', background: 'var(--surface, var(--bg))' },
-      },
-      h(
-        'button',
-        {
-          class: 'btn btn-primary',
-          type: 'button',
-          disabled: state.busy,
-          onClick: doSave,
-        },
-        icon('check'),
-        state.busy ? 'Saving…' : 'Save to YumeRise'
-      ),
+      { class: 'dialog-actions' },
       h(
         'button',
         { class: 'btn btn-secondary', type: 'button', onClick: doDownload },
         icon('download'),
         'Download JSON'
+      ),
+      h(
+        'button',
+        {
+          class: 'btn btn-primary',
+          type: 'button',
+          'data-btn-id': 'save',
+          onClick: doSave,
+        },
+        icon('check'),
+        'Save to YumeRise'
       )
-    );
-    bodyEl.appendChild(actions);
-  }
-
-  bodyEl = h('div', { class: 'dialog-body', style: { maxHeight: '70vh', overflow: 'auto' } });
-  renderBody();
-
-  dialog = openDialog({
-    title: 'Daily planner',
-    content: bodyEl,
+    ),
   });
 }
